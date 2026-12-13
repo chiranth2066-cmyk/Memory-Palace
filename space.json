@@ -1,8 +1,0 @@
-{
-  "description": "A memory training website that teaches people to memorise playing cards in sequence, progressing from 5 cards to a full 52-card deck using memory palace, visualisation, storytelling and PAO techniques, with a login page and tracked practice.",
-  "entry": "client/dist/index.html",
-  "name": "Memory Palace",
-  "platformVersion": 33,
-  "runtime": "typescript",
-  "slug": "patrick-jane-memory-training"
-}
