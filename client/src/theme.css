@@ -1,0 +1,83 @@
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,500;0,700;0,900;1,500&family=Manrope:wght@400;500;600;700;800&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+  --text-3xl: 30px; --text-3xl--line-height: 38px;
+  --text-4xl: 36px; --text-4xl--line-height: 42px;
+  --text-5xl: 48px; --text-5xl--line-height: 52px;
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-sans: "Manrope", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #f4efe4;
+  --surface: #fffdf6;
+  --surface2: #ece4d2;
+  --text: #1d1a13;
+  --dim: #6f675a;
+  --border: #ddd2bc;
+  --accent: #9a7b2d;
+  --gold: #b08d3e;
+  --on-accent: #fffdf6;
+  --red: #b23a36;
+  --green: #2e7d6b;
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0b0e13;
+    --surface: #141922;
+    --surface2: #1c232f;
+    --text: #f2ead8;
+    --dim: #9aa0ab;
+    --border: #2a3242;
+    --accent: #c5a880;
+    --gold: #c5a880;
+    --on-accent: #171208;
+    --red: #e0685f;
+    --green: #4cbfa5;
+  }
+}
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+  body { font-family: var(--font-sans); }
+}
+.font-display { font-family: var(--font-display); }
+@keyframes dealIn { from { opacity: 0; transform: translateY(18px) rotate(-2deg) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes flipBack { from { transform: rotateY(0); } to { transform: rotateY(180deg); } }
+@keyframes glowPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(197,168,128,.0);} 50% { box-shadow: 0 0 34px 2px rgba(197,168,128,.28);} }
+@keyframes popIn { 0% { opacity: 0; transform: scale(.6); } 60% { transform: scale(1.12); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes starPop { 0% { opacity: 0; transform: scale(0) rotate(-40deg); } 65% { transform: scale(1.35) rotate(8deg); } 100% { opacity: 1; transform: scale(1) rotate(0); } }
+@keyframes shakeX { 0%,100% { transform: translateX(0); } 20% { transform: translateX(-6px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(4px); } }
+@keyframes confettiFall { 0% { opacity: 1; transform: translateY(-4vh) rotate(0deg); } 100% { opacity: 0; transform: translateY(62vh) rotate(680deg); } }
+@keyframes floatUp { 0% { opacity: 0; transform: translateY(10px) scale(.9); } 100% { opacity: 1; transform: none; } }
+@keyframes nodePulse { 0%,100% { box-shadow: 0 0 0 0 rgba(176,141,62,.45); } 50% { box-shadow: 0 0 0 9px rgba(176,141,62,0); } }
+@keyframes xpShine { from { transform: translateX(-100%);} to { transform: translateX(240%);} }
+.deal-in { animation: dealIn .5s cubic-bezier(.2,.8,.25,1) both; }
+.glow { animation: glowPulse 3.2s ease-in-out infinite; }
+.pop-in { animation: popIn .45s cubic-bezier(.2,.9,.3,1.4) both; }
+.star-pop { animation: starPop .55s cubic-bezier(.2,.9,.3,1.4) both; }
+.shake { animation: shakeX .4s ease both; }
+.float-up { animation: floatUp .5s cubic-bezier(.2,.8,.25,1) both; }
+.node-pulse { animation: nodePulse 1.8s ease-in-out infinite; }
+.confetti-piece { position: absolute; top: 0; border-radius: 2px; animation: confettiFall 2.4s ease-in forwards; pointer-events: none; }
+.xp-bar-fill { transition: width .9s cubic-bezier(.2,.8,.25,1); }
+@media (prefers-reduced-motion: reduce) { .deal-in, .glow, .pop-in, .star-pop, .shake, .float-up, .node-pulse, .confetti-piece { animation: none; } .xp-bar-fill { transition: none; } }
+.grain {
+  background-image: radial-gradient(rgba(197,168,128,.07) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
