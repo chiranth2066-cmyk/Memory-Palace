@@ -21,8 +21,14 @@ This is a Vite + React + TypeScript app. Vercel auto-detects it
    Environment Variables), then deploy. Without them the game still
    works, saving progress on-device only.
 3. In Supabase, add your Vercel domain under Authentication → URL
-   Configuration (Site URL + redirect URLs) so email confirmation
-   links return to the deployed app.
+   Configuration (Site URL + redirect URLs) so email confirmation,
+   password-recovery and Google sign-in return to the deployed app.
+4. For **Continue with Google**: in Google Cloud, create an OAuth web
+   client with authorised redirect URI
+   `https://<your-project-ref>.supabase.co/auth/v1/callback`, then in
+   Supabase → Authentication → Providers → Google, enable Google and
+   paste that client's ID and secret. Until this is done the Google
+   button is present but the provider will refuse sign-in.
 
 | Env var | Value |
 | --- | --- |

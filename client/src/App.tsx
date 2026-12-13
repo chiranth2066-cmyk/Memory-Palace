@@ -287,7 +287,7 @@ function fmtMs(ms: number): string {
 }
 function isRed(card: string): boolean { return card.includes("♥") || card.includes("♦"); }
 
-type SbSession = { accessToken: string; refreshToken: string; userId: string; email: string };
+type SbSession = { accessToken: string; refreshToken: string; userId: string; email: string; name?: string };
 const SB_STORAGE_KEY = "pj-supabase-session";
 function loadSbSession(): SbSession | null {
   try {
@@ -301,51 +301,181 @@ function storeSbSession(s: SbSession | null) {
   try { if (s) localStorage.setItem(SB_STORAGE_KEY, JSON.stringify(s)); else localStorage.removeItem(SB_STORAGE_KEY); } catch { /* storage unavailable */ }
 }
 
+
+const pickStr = (o: unknown, k: string): string => (o && typeof o === "object" && typeof (o as Record<string, unknown>)[k] === "string" ? (o as Record<string, string>)[k]! : "");
+// Where Supabase should send the player back to after email confirmation,
+// password recovery or Google sign-in: this exact origin (the Vercel site
+// in production). The origin must also be allow-listed in Supabase
+// Authentication -> URL Configuration, or Supabase falls back to its
+// configured Site URL and the player never lands back in the game.
+function authRedirect(): string { return `${window.location.origin}/`; }
+type PendingProfile = { name: string; palaceName: string; email: string };
+const PENDING_PROFILE_KEY = "pj-pending-profile";
+function stashPendingProfile(p: PendingProfile) { try { localStorage.setItem(PENDING_PROFILE_KEY, JSON.stringify(p)); } catch { /* storage unavailable */ } }
+function loadPendingProfile(): PendingProfile | null {
+  try { const v = localStorage.getItem(PENDING_PROFILE_KEY); if (!v) return null; const p = JSON.parse(v) as Partial<PendingProfile>; return { name: p.name ?? "", palaceName: p.palaceName ?? "", email: p.email ?? "" }; } catch { return null; }
+}
+type AuthReturn = { session: SbSession | null; type: string; error: string };
+// Email-confirmation, recovery and Google (implicit-flow) returns land back
+// here with tokens — or an error — in the URL hash. Nothing read them
+// before, so a confirmed player came back to a login screen with no session.
+function parseAuthReturn(): AuthReturn {
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const query = new URLSearchParams(window.location.search);
+  const get = (k: string) => hash.get(k) ?? query.get(k) ?? "";
+  const rawError = get("error_description") || get("error");
+  const accessToken = get("access_token"); const refreshToken = get("refresh_token");
+  if (!rawError && !accessToken) return { session: null, type: "", error: "" };
+  // Clean the tokens/error out of the address bar either way.
+  window.history.replaceState(null, "", window.location.pathname);
+  if (rawError) {
+    const friendly = /unsupported provider|provider is not enabled/i.test(rawError)
+      ? "Google sign-in isn't switched on for this project yet — use email below for now."
+      : /expired|invalid.*link|otp_expired/i.test(rawError)
+        ? "That link has expired. Sign in below, or resend the confirmation email."
+        : rawError.replace(/\+/g, " ");
+    return { session: null, type: get("type"), error: friendly };
+  }
+  return { session: { accessToken, refreshToken, userId: "", email: "" }, type: get("type"), error: "" };
+}
+
 // Real Supabase calls, made directly from the browser with the project's
 // publishable key — the standard Supabase client pattern. The user's own
 // access token (never the publishable key) authorises the data writes, and
 // Row Level Security in the project decides what those writes may touch.
-type SbAuthResult = { status: "signed_in" | "confirm_email" | "error"; message: string; session: SbSession | null };
+type SbAuthResult = { status: "signed_in" | "confirm_email" | "error"; code?: string; message: string; session: SbSession | null };
 
-async function sbAuth(mode: "in" | "up", base: string, key: string, email: string, password: string): Promise<SbAuthResult> {
-  if (!base || !key) return { status: "error", message: "Supabase isn't connected yet — play on this device, or add your project in Connection & sync settings after entering.", session: null };
-  const path = mode === "in" ? "/auth/v1/token?grant_type=password" : "/auth/v1/signup";
+type SbAuthMeta = { name?: string; palaceName?: string };
+async function sbAuth(mode: "in" | "up", base: string, key: string, rawEmail: string, password: string, meta?: SbAuthMeta): Promise<SbAuthResult> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!base || !key) return { status: "error", code: "not_connected", message: "Accounts aren't connected yet — play on this device for now.", session: null };
+  // Sign-up MUST carry redirect_to: without it the confirmation email points
+  // at Supabase's configured Site URL (often localhost), the player never
+  // confirms, and every later sign-in fails as "invalid email or password".
+  const path = mode === "in"
+    ? "/auth/v1/token?grant_type=password"
+    : `/auth/v1/signup?redirect_to=${encodeURIComponent(authRedirect())}`;
+  const body = mode === "in"
+    ? { email, password }
+    : { email, password, data: { name: meta?.name ?? "", full_name: meta?.name ?? "", palace_name: meta?.palaceName ?? "" } };
   let res: Response;
   try {
     res = await fetch(`${base}${path}`, {
       method: "POST",
       headers: { apikey: key, "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(20000),
     });
-  } catch { return { status: "error", message: "Could not reach Supabase. Check your connection and try again.", session: null }; }
+  } catch { return { status: "error", code: "unreachable", message: "Couldn't reach the account service. Check your connection and try again.", session: null }; }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  const pick = (o: unknown, k: string): string => (o && typeof o === "object" && typeof (o as Record<string, unknown>)[k] === "string" ? (o as Record<string, string>)[k]! : "");
   if (!res.ok) {
-    const raw = pick(data, "msg") || pick(data, "error_description") || pick(data, "message");
-    const code = pick(data, "error_code");
-    const message = mode === "in" && (code === "invalid_credentials" || /invalid login/i.test(raw))
-      ? "Invalid email or password. If you just signed up, confirm your email first — Supabase sent you a link — then sign in."
-      : code === "email_not_confirmed" || /not confirmed/i.test(raw)
-        ? "This email isn't confirmed yet. Click the confirmation link Supabase emailed you, then sign in."
-        : (raw || (mode === "in" ? "Sign-in failed. Try again." : "Sign-up failed. Check the email and try a password of at least 6 characters."));
-    return { status: "error", message, session: null };
+    const raw = pickStr(data, "msg") || pickStr(data, "error_description") || pickStr(data, "message");
+    const code = pickStr(data, "error_code") || (res.status === 429 ? "rate_limited" : "");
+    const message =
+      code === "email_not_confirmed" || /not confirmed/i.test(raw)
+        ? "Your email isn't confirmed yet. Tap the link in the confirmation email, then sign in — or resend it below."
+        : code === "invalid_credentials" || /invalid login/i.test(raw)
+          ? "That email and password don't match an account. Wrong password, no account yet, or email not confirmed — create an account, reset your password, or resend confirmation below."
+          : code === "user_already_exists" || /already registered|already exists/i.test(raw)
+            ? "An account with this email already exists. Sign in instead — or resend confirmation / reset your password below."
+            : code === "weak_password" || /password.*(at least|too short|weak)/i.test(raw)
+              ? "That password is too weak — use at least 6 characters."
+              : code === "rate_limited" || /rate limit|too many/i.test(raw)
+                ? "Too many emails just now. Wait a minute, then try again."
+                : code === "validation_failed" || /invalid email/i.test(raw)
+                  ? "That email address doesn't look valid. Check it and try again."
+                  : (raw || (mode === "in" ? "Sign-in failed. Try again." : "Couldn't create the account. Check the email and password, then try again."));
+    return { status: "error", code, message, session: null };
   }
   const user = (typeof data.user === "object" && data.user ? data.user : data) as Record<string, unknown>;
   const identities = user.identities;
   if (mode === "up" && Array.isArray(identities) && identities.length === 0) {
-    return { status: "error", message: "An account with this email already exists. Sign in instead — and if you never confirmed it, use the confirmation link Supabase emailed you.", session: null };
+    return { status: "error", code: "user_already_exists", message: "An account with this email already exists. Sign in instead — or resend confirmation / reset your password below.", session: null };
   }
   const sessionObj = (typeof data.session === "object" && data.session ? data.session : data) as Record<string, unknown>;
-  const accessToken = pick(sessionObj, "access_token"); const refreshToken = pick(sessionObj, "refresh_token");
+  const accessToken = pickStr(sessionObj, "access_token"); const refreshToken = pickStr(sessionObj, "refresh_token");
+  const userMeta = (typeof user.user_metadata === "object" && user.user_metadata ? user.user_metadata : {}) as Record<string, unknown>;
   if (accessToken && refreshToken) {
     return {
       status: "signed_in",
-      message: mode === "in" ? "Signed in to Supabase. Your progress will now sync." : "Account created and signed in. Your progress will now sync to Supabase.",
-      session: { accessToken, refreshToken, userId: pick(user, "id"), email: pick(user, "email") || email },
+      message: mode === "in" ? "Signed in. Your progress will now sync." : "Account created and signed in. Your progress will now sync.",
+      session: { accessToken, refreshToken, userId: pickStr(user, "id"), email: pickStr(user, "email") || email, name: pickStr(userMeta, "full_name") || pickStr(userMeta, "name") },
     };
   }
-  return { status: "confirm_email", message: "Account created — Supabase has emailed you a confirmation link. Click it, then come back and sign in. Nothing syncs until you're signed in.", session: null };
+  return { status: "confirm_email", code: "confirm_email", message: "Account created — check your email and tap the confirmation link. It brings you straight back here, signed in.", session: null };
+}
+
+async function sbEmailAction(kind: "resend" | "recover", base: string, key: string, rawEmail: string): Promise<{ ok: boolean; message: string }> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!base || !key) return { ok: false, message: "Accounts aren't connected yet — play on this device for now." };
+  const path = kind === "resend"
+    ? `/auth/v1/resend?redirect_to=${encodeURIComponent(authRedirect())}`
+    : `/auth/v1/recover?redirect_to=${encodeURIComponent(authRedirect())}`;
+  const body = kind === "resend" ? { type: "signup", email } : { email };
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method: "POST", headers: { apikey: key, "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
+    });
+    if (res.ok) return { ok: true, message: kind === "resend" ? "Confirmation email sent again — tap its link to come back here signed in." : "Password-reset email sent — tap its link to come back here and set a new password." };
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const raw = pickStr(data, "msg") || pickStr(data, "message");
+    if (res.status === 429 || /rate limit|too many/i.test(raw)) return { ok: false, message: "Too many emails just now. Wait a minute, then try again." };
+    return { ok: false, message: raw || "That email couldn't be sent. Check the address and try again." };
+  } catch { return { ok: false, message: "Couldn't reach the account service. Check your connection and try again." }; }
+}
+
+async function sbUpdatePassword(base: string, key: string, session: SbSession, password: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const res = await fetch(`${base}/auth/v1/user`, {
+      method: "PUT",
+      headers: { apikey: key, Authorization: `Bearer ${session.accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ password }), signal: AbortSignal.timeout(20000),
+    });
+    if (res.ok) return { ok: true, message: "Password updated. You're signed in." };
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: false, message: pickStr(data, "msg") || pickStr(data, "message") || "Couldn't update the password. Try a longer one." };
+  } catch { return { ok: false, message: "Couldn't reach the account service. Try again." }; }
+}
+
+// Google sign-in via Supabase OAuth. The provider itself must be enabled in
+// Supabase (Authentication -> Providers -> Google) with a Google Cloud OAuth
+// client whose redirect URI is the Supabase callback — code alone cannot
+// switch it on. Returns come back to authRedirect() with hash tokens, which
+// parseAuthReturn() picks up.
+function sbGoogleUrl(base: string): string {
+  return `${base}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(authRedirect())}`;
+}
+
+async function sbFetchUser(base: string, key: string, session: SbSession): Promise<SbSession> {
+  try {
+    const res = await fetch(`${base}/auth/v1/user`, {
+      headers: { apikey: key, Authorization: `Bearer ${session.accessToken}` }, signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) return session;
+    const u = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const meta = (typeof u.user_metadata === "object" && u.user_metadata ? u.user_metadata : {}) as Record<string, unknown>;
+    return {
+      ...session,
+      userId: pickStr(u, "id") || session.userId,
+      email: pickStr(u, "email") || session.email,
+      name: pickStr(meta, "full_name") || pickStr(meta, "name") || session.name,
+    };
+  } catch { return session; }
+}
+
+async function sbFetchRemoteProfile(base: string, key: string, session: SbSession): Promise<{ name: string; palaceName: string } | null> {
+  if (!session.userId) return null;
+  try {
+    const res = await fetch(`${base}/rest/v1/profiles?id=eq.${encodeURIComponent(session.userId)}&select=name,palace_name`, {
+      headers: { apikey: key, Authorization: `Bearer ${session.accessToken}` }, signal: AbortSignal.timeout(20000),
+    });
+    if (!res.ok) return null;
+    const rows = (await res.json().catch(() => [])) as unknown;
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const row = rows[0] as Record<string, unknown>;
+    return { name: pickStr(row, "name"), palaceName: pickStr(row, "palace_name") };
+  } catch { return null; }
 }
 
 async function sbRefreshSession(base: string, key: string, refreshToken: string): Promise<SbSession | null> {
@@ -509,6 +639,40 @@ export function App() {
   const syncSigRef = useRef("");
 
   const applySession = (s: SbSession | null) => { storeSbSession(s); setSbSession(s); if (!s) setSyncOk(false); };
+  const [authNotice, setAuthNotice] = useState("");
+  const [recovery, setRecovery] = useState(false);
+  const authReturnRef = useRef(false);
+  // Landings from email-confirmation / password-recovery / Google links, and
+  // a stored session with no local profile yet (new device, cleared data):
+  // adopt the session and create the local profile so play just starts.
+  useEffect(() => {
+    if (!data || authReturnRef.current) return;
+    authReturnRef.current = true;
+    void (async () => {
+      const ret = parseAuthReturn();
+      if (ret.error) { setAuthNotice(ret.error); return; }
+      let sess = ret.session ?? sbSession;
+      if (!sess || data.profile) {
+        if (ret.session) applySession(ret.session);
+        if (ret.type === "recovery" && ret.session) setRecovery(true);
+        return;
+      }
+      const base = data.supabase.url; const key = data.supabase.anonKey;
+      if (base && key) sess = await sbFetchUser(base, key, sess);
+      applySession(sess);
+      if (ret.type === "recovery") { setRecovery(true); return; }
+      const remote = base && key ? await sbFetchRemoteProfile(base, key, sess) : null;
+      const pending = loadPendingProfile();
+      const email = sess.email || pending?.email || "";
+      await api.saveProfile({
+        name: remote?.name || pending?.name || sess.name || email.split("@")[0] || "Trainee",
+        email,
+        palaceName: remote?.palaceName || pending?.palaceName || "My Memory Palace",
+      }).catch(() => undefined);
+      invalidate();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
 
   const doSync = async (sess: SbSession): Promise<string> => {
     if (!data) return "";
@@ -545,7 +709,8 @@ export function App() {
 
   if (state.isPending) return <div className="min-h-screen bg-[var(--bg)] grain flex items-center justify-center"><p className="font-display text-2xl text-[var(--text)] italic">Shuffling the deck…</p></div>;
   if (state.error || !data) return <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center p-6"><p className="text-[var(--text)]">The deck couldn't be dealt. <button type="button" className="underline" onClick={() => state.refetch()}>Try again</button></p></div>;
-  if (!data.profile) return <Login onDone={invalidate} onSbSession={applySession} sbUrl={data.supabase.url} sbKey={data.supabase.anonKey} />;
+  if (recovery && sbSession) return <ResetPassword session={sbSession} sbUrl={data.supabase.url} sbKey={data.supabase.anonKey} onDone={() => { setRecovery(false); if (!data.profile) invalidate(); }} />;
+  if (!data.profile) return <Login onDone={invalidate} onSbSession={applySession} sbUrl={data.supabase.url} sbKey={data.supabase.anonKey} initialNotice={authNotice} />;
 
   const best = (lvl: number) => Math.max(0, ...data.sessions.filter((s) => s.level === lvl).map((s) => s.accuracy));
   const unlocked = (lvl: number) => lvl === 1 || best(lvl - 1) >= 80;
@@ -606,35 +771,94 @@ export function App() {
   );
 }
 
-function Login({ onDone, onSbSession, sbUrl, sbKey }: { onDone: () => void; onSbSession: (s: SbSession | null) => void; sbUrl: string; sbKey: string }) {
+function ResetPassword({ session, sbUrl, sbKey, onDone }: { session: SbSession; sbUrl: string; sbKey: string; onDone: () => void }) {
+  const [password, setPassword] = useState(""); const [err, setErr] = useState("");
+  const mut = useMutation({
+    mutationFn: () => sbUpdatePassword(sbUrl, sbKey, session, password),
+    onSuccess: (r) => { if (r.ok) onDone(); else setErr(r.message); },
+    onError: () => setErr("Couldn't update the password. Try again."),
+  });
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] grain flex flex-col">
+      <div aria-hidden className="pt-safe" />
+      <form className="flex-1 flex flex-col justify-center px-6 py-10 max-w-xl mx-auto w-full space-y-3" onSubmit={(e) => { e.preventDefault(); if (password.length < 6) { setErr("Use at least 6 characters."); return; } setErr(""); mut.mutate(); }}>
+        <h1 className="font-display text-4xl font-black text-center">Set a new password</h1>
+        <div>
+          <label htmlFor="reset-password" className="text-sm font-bold">New password</label>
+          <input id="reset-password" type="password" autoComplete="new-password" maxLength={72} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+        </div>
+        {err && <p role="alert" className="text-sm text-[var(--red)]">{err}</p>}
+        <button type="submit" disabled={mut.isPending} className="w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3 glow">{mut.isPending ? "Saving…" : "Save password & play"}</button>
+      </form>
+    </div>
+  );
+}
+
+function Login({ onDone, onSbSession, sbUrl, sbKey, initialNotice }: { onDone: () => void; onSbSession: (s: SbSession | null) => void; sbUrl: string; sbKey: string; initialNotice?: string }) {
+  const [mode, setMode] = useState<"in" | "up">("in");
   const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [palace, setPalace] = useState("");
   const [password, setPassword] = useState("");
-  const [err, setErr] = useState(""); const [notice, setNotice] = useState("");
+  const [err, setErr] = useState(""); const [notice, setNotice] = useState(initialNotice ?? "");
+  const [showHelp, setShowHelp] = useState(false);
+  const finishSignedIn = async (sess: SbSession) => {
+    const full = sbUrl && sbKey ? await sbFetchUser(sbUrl, sbKey, sess) : sess;
+    onSbSession(full);
+    const remote = sbUrl && sbKey ? await sbFetchRemoteProfile(sbUrl, sbKey, full) : null;
+    await api.saveProfile({
+      name: remote?.name || name.trim() || full.name || full.email.split("@")[0] || "Trainee",
+      email: full.email,
+      palaceName: remote?.palaceName || palace.trim() || "My Memory Palace",
+    });
+    onDone();
+  };
   const save = useMutation({
-    mutationFn: () => api.saveProfile({ name: name.trim(), email: email.trim(), palaceName: palace.trim() || "My Memory Palace" }),
+    mutationFn: () => api.saveProfile({ name: name.trim() || email.trim().split("@")[0] || "Trainee", email: email.trim(), palaceName: palace.trim() || "My Memory Palace" }),
     onSuccess: onDone,
-    onError: (e) => setErr(e instanceof Error ? e.message : "Couldn't sign in."),
+    onError: (e) => setErr(e instanceof Error ? e.message : "Couldn't start. Try again."),
   });
   const sbAuthMut = useMutation({
-    mutationFn: async (mode: "in" | "up") => sbAuth(mode, sbUrl, sbKey, email.trim(), password),
+    mutationFn: async (m: "in" | "up") => sbAuth(m, sbUrl, sbKey, email, password, { name: name.trim(), palaceName: palace.trim() }),
     onSuccess: async (r) => {
-      if (r.status === "error") { setErr(r.message); setNotice(""); return; }
-      if (r.status === "confirm_email") { setNotice(r.message); setErr(""); return; }
+      if (r.status === "error") {
+        setErr(r.message); setNotice("");
+        setShowHelp(["invalid_credentials", "email_not_confirmed", "user_already_exists"].includes(r.code ?? ""));
+        if (r.code === "user_already_exists") setMode("in");
+        return;
+      }
+      if (r.status === "confirm_email") { setNotice(r.message); setErr(""); setShowHelp(true); return; }
       if (!r.session) return;
-      onSbSession(r.session);
-      try {
-        await api.saveProfile({ name: name.trim() || r.session.email.split("@")[0] || "Trainee", email: r.session.email, palaceName: palace.trim() || "My Memory Palace" });
-        onDone();
-      } catch (e) { setErr(e instanceof Error ? e.message : "Signed in to Supabase, but the local profile couldn't be saved."); }
+      try { await finishSignedIn(r.session); }
+      catch (e) { setErr(e instanceof Error ? e.message : "Signed in, but your profile couldn't be saved on this device."); }
     },
-    onError: (e) => setErr(e instanceof Error ? e.message : "Supabase sign-in didn't work. Try again."),
+    onError: (e) => setErr(e instanceof Error ? e.message : "Sign-in didn't work. Try again."),
   });
-  const sbGo = (mode: "in" | "up") => {
-    if (!email.includes("@")) { setErr("That email doesn't look right."); return; }
-    if (password.length < 6) { setErr("Supabase passwords need at least 6 characters."); return; }
+  const emailActionMut = useMutation({
+    mutationFn: async (kind: "resend" | "recover") => sbEmailAction(kind, sbUrl, sbKey, email),
+    onSuccess: (r) => { if (r.ok) { setNotice(r.message); setErr(""); } else { setErr(r.message); setNotice(""); } },
+    onError: () => setErr("That email couldn't be sent. Try again."),
+  });
+  const validEmail = () => {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setErr("That email doesn't look right."); return false; }
+    return true;
+  };
+  const submit = () => {
+    if (!validEmail()) return;
+    if (password.length < 6) { setErr("Passwords need at least 6 characters."); return; }
     setErr(""); setNotice("");
+    stashPendingProfile({ name: name.trim(), palaceName: palace.trim(), email: email.trim().toLowerCase() });
     sbAuthMut.mutate(mode);
   };
+  const emailAction = (kind: "resend" | "recover") => {
+    if (!validEmail()) return;
+    setErr(""); setNotice("");
+    emailActionMut.mutate(kind);
+  };
+  const google = () => {
+    if (!sbUrl || !sbKey) { setErr("Accounts aren't connected yet — play on this device for now."); return; }
+    stashPendingProfile({ name: name.trim(), palaceName: palace.trim(), email: email.trim().toLowerCase() });
+    window.location.assign(sbGoogleUrl(sbUrl));
+  };
+  const busy = sbAuthMut.isPending || emailActionMut.isPending;
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] grain flex flex-col">
       <div aria-hidden className="pt-safe" />
@@ -644,34 +868,53 @@ function Login({ onDone, onSbSession, sbUrl, sbKey }: { onDone: () => void; onSb
         </div>
         <p className="text-center text-xs tracking-[.3em] uppercase text-[var(--gold)] font-bold">Memory Palace</p>
         <h1 className="font-display text-5xl sm:text-6xl font-black text-center leading-[1.02] mt-3">Memorise a deck.<br /><em className="font-medium">Card by card.</em></h1>
-        <p className="text-center text-[var(--dim)] mt-4 max-w-md mx-auto">Train like Patrick Jane. 5 cards today — 52 when you've earned them. Earn XP, stars and badges as you climb.</p>
-        <form className="mt-8 space-y-3" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Tell me your name first."); return; } if (!email.includes("@")) { setErr("That email doesn't look right."); return; } setErr(""); save.mutate(); }}>
-          <div>
-            <label htmlFor="login-name" className="text-sm font-bold">Your name</label>
-            <input id="login-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Chiranth" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+        <p className="text-center text-[var(--dim)] mt-4 max-w-md mx-auto">Train like Patrick Jane. 5 cards today — 52 when you've earned them.</p>
+        <div className="mt-8 space-y-3">
+          <button type="button" onClick={google} className="w-full rounded-xl bg-[var(--surface)] border border-[var(--border)] font-extrabold py-3.5 inline-flex items-center justify-center gap-2.5">
+            <span aria-hidden className="font-black text-lg leading-none"><span className="text-[#4285f4]">G</span></span> Continue with Google
+          </button>
+          <div className="flex items-center gap-3 text-[var(--dim)]"><span className="h-px flex-1 bg-[var(--border)]" /><span className="text-xs font-bold uppercase tracking-widest">or with email</span><span className="h-px flex-1 bg-[var(--border)]" /></div>
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1" role="tablist" aria-label="Sign in or create account">
+            {([["in", "Sign in"], ["up", "Create account"]] as const).map(([m, label]) => (
+              <button key={m} type="button" role="tab" aria-selected={mode === m} onClick={() => { setMode(m); setErr(""); setNotice(""); setShowHelp(false); }} className={`rounded-lg py-2.5 font-extrabold ${mode === m ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>{label}</button>
+            ))}
           </div>
-          <div>
-            <label htmlFor="login-email" className="text-sm font-bold">Email</label>
-            <input id="login-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
-          </div>
-          <div>
-            <label htmlFor="login-palace" className="text-sm font-bold">Name your memory palace <span className="text-[var(--dim)] font-normal">(a place you know perfectly)</span></label>
-            <input id="login-palace" value={palace} onChange={(e) => setPalace(e.target.value)} placeholder="My childhood home" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
-          </div>
-          <div>
-            <label htmlFor="login-password" className="text-sm font-bold">Password <span className="text-[var(--dim)] font-normal">(only for the Supabase account — min 6 characters)</span></label>
-            <input id="login-password" type="password" autoComplete="current-password" maxLength={72} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
-          </div>
-          {err && <p role="alert" className="text-sm text-[var(--red)]">{err}</p>}
-          {notice && <p role="status" className="text-sm rounded-xl border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 font-semibold">📧 {notice}</p>}
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" disabled={sbAuthMut.isPending} onClick={() => sbGo("in")} className="rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3 glow">Sign in with Supabase</button>
-            <button type="button" disabled={sbAuthMut.isPending} onClick={() => sbGo("up")} className="rounded-xl border border-[var(--gold)] text-[var(--gold)] font-extrabold py-3">Create Supabase account</button>
-          </div>
-          <p className="text-xs text-center text-[var(--dim)]">New account? Create it, tap the email link we send, then sign in.</p>
+          <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+            {mode === "up" && (
+              <>
+                <div>
+                  <label htmlFor="login-name" className="text-sm font-bold">Your name</label>
+                  <input id="login-name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Chiranth" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+                </div>
+                <div>
+                  <label htmlFor="login-palace" className="text-sm font-bold">Name your memory palace <span className="text-[var(--dim)] font-normal">(optional — a place you know perfectly)</span></label>
+                  <input id="login-palace" value={palace} onChange={(e) => setPalace(e.target.value)} placeholder="My childhood home" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+                </div>
+              </>
+            )}
+            <div>
+              <label htmlFor="login-email" className="text-sm font-bold">Email</label>
+              <input id="login-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+            </div>
+            <div>
+              <label htmlFor="login-password" className="text-sm font-bold">Password</label>
+              <input id="login-password" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} maxLength={72} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === "up" ? "At least 6 characters" : "Your password"} className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+            </div>
+            {err && <p role="alert" className="text-sm text-[var(--red)]">{err}</p>}
+            {notice && <p role="status" className="text-sm rounded-xl border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 font-semibold">📧 {notice}</p>}
+            <button type="submit" disabled={busy} className="w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3.5 glow disabled:opacity-50">{sbAuthMut.isPending ? "One moment…" : mode === "up" ? "Create account" : "Sign in"}</button>
+            {mode === "up" && <p className="text-xs text-center text-[var(--dim)]">We'll email you a confirmation link — tap it and you land back here, signed in.</p>}
+            {(mode === "in" || showHelp) && (
+              <p className="text-sm text-center text-[var(--dim)]">
+                <button type="button" disabled={busy} onClick={() => emailAction("recover")} className="underline font-bold text-[var(--gold)]">Forgot password?</button>
+                <span aria-hidden> · </span>
+                <button type="button" disabled={busy} onClick={() => emailAction("resend")} className="underline font-bold text-[var(--gold)]">Resend confirmation email</button>
+              </p>
+            )}
+          </form>
           <div className="flex items-center gap-3 text-[var(--dim)]"><span className="h-px flex-1 bg-[var(--border)]" /><span className="text-xs font-bold uppercase tracking-widest">or</span><span className="h-px flex-1 bg-[var(--border)]" /></div>
-          <button type="submit" disabled={save.isPending} className="w-full rounded-xl border border-[var(--border)] font-extrabold py-3 text-base">Just play on this device →</button>
-        </form>
+          <button type="button" disabled={save.isPending} onClick={() => { setErr(""); save.mutate(); }} className="w-full rounded-xl border border-[var(--border)] font-extrabold py-3 text-base">Just play on this device →</button>
+        </div>
       </div>
     </div>
   );
@@ -1271,6 +1514,7 @@ function SupabaseTab({ data, onSaved, sbSession, onSbSession, syncMsg, syncing, 
             <div className="flex gap-2 flex-wrap">
               <button type="button" aria-label="Sign in to Supabase" disabled={sbAuthMut.isPending} onClick={() => sbGo("in")} className="rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold px-5 py-2.5">Sign in</button>
               <button type="button" aria-label="Create a Supabase account" disabled={sbAuthMut.isPending} onClick={() => sbGo("up")} className="rounded-xl border border-[var(--gold)] text-[var(--gold)] font-extrabold px-5 py-2.5">Create account</button>
+              <button type="button" aria-label="Continue with Google" onClick={() => window.location.assign(sbGoogleUrl(data.supabase.url))} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] font-extrabold px-5 py-2.5">Continue with Google</button>
             </div>
           </div>
         )}
