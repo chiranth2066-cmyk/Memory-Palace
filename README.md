@@ -64,8 +64,7 @@ To use your own Supabase project:
    created by an older version? Run just
    [`supabase/grants.sql`](supabase/grants.sql).
 3. Set `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` in Vercel (see
-   above), or paste the project URL and publishable key into the
-   app's **Connection & sync settings** (footer) on a device.
+   above). Account configuration is never shown in the app itself.
 
 ## Stack
 

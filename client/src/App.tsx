@@ -194,88 +194,6 @@ function XpBar({ xp, compact }: { xp: number; compact?: boolean }) {
   );
 }
 
-const SUPABASE_SQL = `-- Memory Palace — Supabase schema
--- Paste into Supabase: SQL Editor → New query → Run
-create table if not exists public.profiles (
-  id uuid primary key references auth.users(id) on delete cascade,
-  name text not null,
-  email text not null,
-  palace_name text not null default 'My Memory Palace',
-  created_at timestamptz not null default now()
-);
-create table if not exists public.progress (
-  user_id uuid primary key references auth.users(id) on delete cascade,
-  current_level int not null default 1,
-  best_accuracy numeric not null default 0,
-  total_attempts int not null default 0,
-  streak_days int not null default 0,
-  last_played_on date,
-  updated_at timestamptz not null default now()
-);
-create table if not exists public.attempts (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  level int not null,
-  total_cards int not null,
-  correct int not null,
-  accuracy numeric not null,
-  memorise_ms int not null,
-  deck jsonb not null,
-  recall jsonb not null,
-  created_at timestamptz not null default now()
-);
-create table if not exists public.card_images (
-  user_id uuid not null references auth.users(id) on delete cascade,
-  card_code text not null,
-  person text not null default '',
-  action_text text not null default '',
-  object_text text not null default '',
-  image_note text not null default '',
-  primary key (user_id, card_code)
-);
-create table if not exists public.palace_loci (
-  user_id uuid not null references auth.users(id) on delete cascade,
-  position int not null,
-  name text not null,
-  note text not null default '',
-  primary key (user_id, position)
-);
-alter table public.profiles enable row level security;
-alter table public.progress enable row level security;
-alter table public.attempts enable row level security;
-alter table public.card_images enable row level security;
-alter table public.palace_loci enable row level security;
-create policy "own profile" on public.profiles for all using (auth.uid() = id) with check (auth.uid() = id);
-create policy "own progress" on public.progress for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "own attempts" on public.attempts for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "own card images" on public.card_images for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "own loci" on public.palace_loci for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
--- Table privileges: RLS policies decide WHICH rows a signed-in user may
--- touch, but Postgres still needs a GRANT before the authenticated role
--- can read or write a table at all. Without these, sync fails with
--- 42501 "permission denied for table ...". Nothing is granted to anon:
--- signed-out visitors get no access to user data.
-grant select, insert, update, delete on public.profiles to authenticated;
-grant select, insert, update, delete on public.progress to authenticated;
-grant select, insert, update, delete on public.attempts to authenticated;
-grant select, insert, update, delete on public.card_images to authenticated;
-grant select, insert, update, delete on public.palace_loci to authenticated;`;
-
-// The grant fix on its own — for projects where the tables and RLS
-// policies above were already created (the original setup SQL had no
-// GRANTs, so signed-in sync was refused with 42501 permission denied).
-const SUPABASE_GRANTS_SQL = `-- Memory Palace — grant fix (run once)
--- Your tables and RLS policies already exist. Postgres also needs these
--- GRANTs before the signed-in (authenticated) role can read or write
--- them; without them, sync fails with 42501 "permission denied for
--- table ...". RLS still restricts every user to their own rows, and
--- nothing is granted to anon — signed-out visitors get no access.
-grant select, insert, update, delete on public.profiles to authenticated;
-grant select, insert, update, delete on public.progress to authenticated;
-grant select, insert, update, delete on public.attempts to authenticated;
-grant select, insert, update, delete on public.card_images to authenticated;
-grant select, insert, update, delete on public.palace_loci to authenticated;`;
-
 function shuffle(n: number): string[] {
   const d = [...DECK];
   for (let i = d.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [d[i], d[j]] = [d[j]!, d[i]!]; }
@@ -287,27 +205,26 @@ function fmtMs(ms: number): string {
 }
 function isRed(card: string): boolean { return card.includes("♥") || card.includes("♦"); }
 
-type SbSession = { accessToken: string; refreshToken: string; userId: string; email: string; name?: string };
-const SB_STORAGE_KEY = "pj-supabase-session";
-function loadSbSession(): SbSession | null {
+type AccountSession = { accessToken: string; refreshToken: string; userId: string; email: string; name?: string };
+const SESSION_STORAGE_KEY = "pj-account-session";
+function loadAccountSession(): AccountSession | null {
   try {
-    const v = localStorage.getItem(SB_STORAGE_KEY);
+    const v = localStorage.getItem(SESSION_STORAGE_KEY);
     if (!v) return null;
-    const p = JSON.parse(v) as Partial<SbSession>;
+    const p = JSON.parse(v) as Partial<AccountSession>;
     return p.accessToken && p.refreshToken ? { accessToken: p.accessToken, refreshToken: p.refreshToken, userId: p.userId ?? "", email: p.email ?? "" } : null;
   } catch { return null; }
 }
-function storeSbSession(s: SbSession | null) {
-  try { if (s) localStorage.setItem(SB_STORAGE_KEY, JSON.stringify(s)); else localStorage.removeItem(SB_STORAGE_KEY); } catch { /* storage unavailable */ }
+function storeAccountSession(s: AccountSession | null) {
+  try { if (s) localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(s)); else localStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* storage unavailable */ }
 }
 
 
 const pickStr = (o: unknown, k: string): string => (o && typeof o === "object" && typeof (o as Record<string, unknown>)[k] === "string" ? (o as Record<string, string>)[k]! : "");
-// Where Supabase should send the player back to after email confirmation,
-// password recovery or Google sign-in: this exact origin (the Vercel site
-// in production). The origin must also be allow-listed in Supabase
-// Authentication -> URL Configuration, or Supabase falls back to its
-// configured Site URL and the player never lands back in the game.
+// Where the account service should send the player back to after email
+// confirmation, password recovery or Google sign-in: this exact origin.
+// The owner must allow-list it in the account dashboard, or the service
+// falls back to its configured site URL and the player never lands back.
 function authRedirect(): string { return `${window.location.origin}/`; }
 type PendingProfile = { name: string; palaceName: string; email: string };
 const PENDING_PROFILE_KEY = "pj-pending-profile";
@@ -315,7 +232,7 @@ function stashPendingProfile(p: PendingProfile) { try { localStorage.setItem(PEN
 function loadPendingProfile(): PendingProfile | null {
   try { const v = localStorage.getItem(PENDING_PROFILE_KEY); if (!v) return null; const p = JSON.parse(v) as Partial<PendingProfile>; return { name: p.name ?? "", palaceName: p.palaceName ?? "", email: p.email ?? "" }; } catch { return null; }
 }
-type AuthReturn = { session: SbSession | null; type: string; error: string };
+type AuthReturn = { session: AccountSession | null; type: string; error: string };
 // Email-confirmation, recovery and Google (implicit-flow) returns land back
 // here with tokens — or an error — in the URL hash. Nothing read them
 // before, so a confirmed player came back to a login screen with no session.
@@ -339,19 +256,17 @@ function parseAuthReturn(): AuthReturn {
   return { session: { accessToken, refreshToken, userId: "", email: "" }, type: get("type"), error: "" };
 }
 
-// Real Supabase calls, made directly from the browser with the project's
-// publishable key — the standard Supabase client pattern. The user's own
-// access token (never the publishable key) authorises the data writes, and
-// Row Level Security in the project decides what those writes may touch.
-type SbAuthResult = { status: "signed_in" | "confirm_email" | "error"; code?: string; message: string; session: SbSession | null };
+// Account calls are made directly from the browser. The player's own
+// access token authorises data writes, and row-level security decides
+// what those writes may touch.
+type AuthResult = { status: "signed_in" | "confirm_email" | "error"; code?: string; message: string; session: AccountSession | null };
 
-type SbAuthMeta = { name?: string; palaceName?: string };
-async function sbAuth(mode: "in" | "up", base: string, key: string, rawEmail: string, password: string, meta?: SbAuthMeta): Promise<SbAuthResult> {
+type AuthMeta = { name?: string; palaceName?: string };
+async function accountAuth(mode: "in" | "up", base: string, key: string, rawEmail: string, password: string, meta?: AuthMeta): Promise<AuthResult> {
   const email = rawEmail.trim().toLowerCase();
   if (!base || !key) return { status: "error", code: "not_connected", message: "Accounts aren't connected yet — play on this device for now.", session: null };
-  // Sign-up MUST carry redirect_to: without it the confirmation email points
-  // at Supabase's configured Site URL (often localhost), the player never
-  // confirms, and every later sign-in fails as "invalid email or password".
+  // Sign-up must carry redirect_to, or the confirmation email points at
+  // the service's configured site URL and the player never lands back.
   const path = mode === "in"
     ? "/auth/v1/token?grant_type=password"
     : `/auth/v1/signup?redirect_to=${encodeURIComponent(authRedirect())}`;
@@ -373,11 +288,11 @@ async function sbAuth(mode: "in" | "up", base: string, key: string, rawEmail: st
     const code = pickStr(data, "error_code") || (res.status === 429 ? "rate_limited" : "");
     const message =
       code === "email_not_confirmed" || /not confirmed/i.test(raw)
-        ? "Your email isn't confirmed yet. Tap the link in the confirmation email, then sign in — or resend it below."
+        ? "Email not confirmed yet — tap the link we emailed you, or resend it below."
         : code === "invalid_credentials" || /invalid login/i.test(raw)
-          ? "That email and password don't match an account. Wrong password, no account yet, or email not confirmed — create an account, reset your password, or resend confirmation below."
+          ? "Email or password doesn't match. Just created the account? Confirm your email first."
           : code === "user_already_exists" || /already registered|already exists/i.test(raw)
-            ? "An account with this email already exists. Sign in instead — or resend confirmation / reset your password below."
+            ? "Account already exists — sign in, or resend confirmation below."
             : code === "weak_password" || /password.*(at least|too short|weak)/i.test(raw)
               ? "That password is too weak — use at least 6 characters."
               : code === "rate_limited" || /rate limit|too many/i.test(raw)
@@ -405,7 +320,7 @@ async function sbAuth(mode: "in" | "up", base: string, key: string, rawEmail: st
   return { status: "confirm_email", code: "confirm_email", message: "Account created — check your email and tap the confirmation link. It brings you straight back here, signed in.", session: null };
 }
 
-async function sbEmailAction(kind: "resend" | "recover", base: string, key: string, rawEmail: string): Promise<{ ok: boolean; message: string }> {
+async function accountEmailAction(kind: "resend" | "recover", base: string, key: string, rawEmail: string): Promise<{ ok: boolean; message: string }> {
   const email = rawEmail.trim().toLowerCase();
   if (!base || !key) return { ok: false, message: "Accounts aren't connected yet — play on this device for now." };
   const path = kind === "resend"
@@ -425,7 +340,7 @@ async function sbEmailAction(kind: "resend" | "recover", base: string, key: stri
   } catch { return { ok: false, message: "Couldn't reach the account service. Check your connection and try again." }; }
 }
 
-async function sbUpdatePassword(base: string, key: string, session: SbSession, password: string): Promise<{ ok: boolean; message: string }> {
+async function accountUpdatePassword(base: string, key: string, session: AccountSession, password: string): Promise<{ ok: boolean; message: string }> {
   try {
     const res = await fetch(`${base}/auth/v1/user`, {
       method: "PUT",
@@ -438,16 +353,40 @@ async function sbUpdatePassword(base: string, key: string, session: SbSession, p
   } catch { return { ok: false, message: "Couldn't reach the account service. Try again." }; }
 }
 
-// Google sign-in via Supabase OAuth. The provider itself must be enabled in
-// Supabase (Authentication -> Providers -> Google) with a Google Cloud OAuth
-// client whose redirect URI is the Supabase callback — code alone cannot
-// switch it on. Returns come back to authRedirect() with hash tokens, which
-// parseAuthReturn() picks up.
-function sbGoogleUrl(base: string): string {
+// Google sign-in. The provider must be enabled by the site owner in the
+// account dashboard; code alone cannot switch it on. Returns land on
+// authRedirect() with hash tokens, which parseAuthReturn() picks up.
+function googleSignInUrl(base: string): string {
   return `${base}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(authRedirect())}`;
 }
 
-async function sbFetchUser(base: string, key: string, session: SbSession): Promise<SbSession> {
+// Check before navigating: if Google is not enabled by the site owner,
+// the authorize endpoint strands the player on a raw error page. Stay in
+// the app and say so in one short line instead.
+async function startGoogleSignIn(base: string, key: string): Promise<string> {
+  if (!base || !key) return "Accounts aren't connected yet — play on this device for now.";
+  try {
+    const res = await fetch(`${base}/auth/v1/settings`, { headers: { apikey: key }, signal: AbortSignal.timeout(10000) });
+    const data = (await res.json().catch(() => ({}))) as { external?: { google?: boolean } };
+    if (!res.ok || data.external?.google !== true) return "Google sign-in isn't switched on yet — use email below.";
+  } catch { return "Couldn't check Google sign-in — use email below."; }
+  window.location.assign(googleSignInUrl(base));
+  return "";
+}
+function useGoogleEnabled(base: string, key: string): boolean | null {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!base || !key) { setEnabled(false); return; }
+    let live = true;
+    fetch(`${base}/auth/v1/settings`, { headers: { apikey: key }, signal: AbortSignal.timeout(10000) })
+      .then(async (res) => { const data = (await res.json().catch(() => ({}))) as { external?: { google?: boolean } }; if (live) setEnabled(res.ok && data.external?.google === true); })
+      .catch(() => { if (live) setEnabled(false); });
+    return () => { live = false; };
+  }, [base, key]);
+  return enabled;
+}
+
+async function fetchAccountUser(base: string, key: string, session: AccountSession): Promise<AccountSession> {
   try {
     const res = await fetch(`${base}/auth/v1/user`, {
       headers: { apikey: key, Authorization: `Bearer ${session.accessToken}` }, signal: AbortSignal.timeout(20000),
@@ -464,7 +403,7 @@ async function sbFetchUser(base: string, key: string, session: SbSession): Promi
   } catch { return session; }
 }
 
-async function sbFetchRemoteProfile(base: string, key: string, session: SbSession): Promise<{ name: string; palaceName: string } | null> {
+async function fetchRemoteProfile(base: string, key: string, session: AccountSession): Promise<{ name: string; palaceName: string } | null> {
   if (!session.userId) return null;
   try {
     const res = await fetch(`${base}/rest/v1/profiles?id=eq.${encodeURIComponent(session.userId)}&select=name,palace_name`, {
@@ -478,7 +417,7 @@ async function sbFetchRemoteProfile(base: string, key: string, session: SbSessio
   } catch { return null; }
 }
 
-async function sbRefreshSession(base: string, key: string, refreshToken: string): Promise<SbSession | null> {
+async function refreshAccountSession(base: string, key: string, refreshToken: string): Promise<AccountSession | null> {
   try {
     const res = await fetch(`${base}/auth/v1/token?grant_type=refresh_token`, {
       method: "POST",
@@ -496,16 +435,16 @@ async function sbRefreshSession(base: string, key: string, refreshToken: string)
   } catch { return null; }
 }
 
-async function sbSyncNow(base: string, key: string, session: SbSession, data: State): Promise<{ status: string; message: string }> {
+async function syncNow(base: string, key: string, session: AccountSession, data: State): Promise<{ status: string; message: string }> {
   const authHeaders = { apikey: key, Authorization: `Bearer ${session.accessToken}` };
   let userId = session.userId; let userEmail = session.email;
   try {
     const ures = await fetch(`${base}/auth/v1/user`, { headers: authHeaders, signal: AbortSignal.timeout(20000) });
-    if (ures.status === 401 || ures.status === 403) return { status: "unauthorized", message: "Your Supabase session has expired — sign in again to sync." };
+    if (ures.status === 401 || ures.status === 403) return { status: "unauthorized", message: "Your session has expired — sign in again to sync." };
     const u = (await ures.json().catch(() => ({}))) as { id?: string; email?: string };
-    if (!u.id) return { status: "unauthorized", message: "Couldn't verify your Supabase session — sign in again to sync." };
+    if (!u.id) return { status: "unauthorized", message: "Couldn't verify your session — sign in again to sync." };
     userId = u.id; userEmail = u.email ?? userEmail;
-  } catch { return { status: "unreachable", message: "Couldn't reach Supabase. Your progress is safe on this device — try syncing again when you're back online." }; }
+  } catch { return { status: "unreachable", message: "Couldn't reach the account service. Your progress is safe on this device — try syncing again when you're back online." }; }
 
   const pg = async (path: string, init: RequestInit): Promise<{ ok: boolean; status: number; body: unknown }> => {
     const res = await fetch(`${base}/rest/v1/${path}`, {
@@ -519,13 +458,13 @@ async function sbSyncNow(base: string, key: string, session: SbSession, data: St
   const missing = (b: unknown) => !!b && typeof b === "object" && (b as { code?: string }).code === "PGRST205";
   const denied = (b: unknown) => !!b && typeof b === "object" && (b as { code?: string }).code === "42501";
   const pgMsg = (b: unknown, fb: string) => { const m = (b as { message?: unknown } | null)?.message; return typeof m === "string" && m ? m : fb; };
-  const tablesMsg = "Connected to Supabase, tables not created yet — copy the SQL from Connection settings at the bottom of the page, run it in the Supabase SQL Editor, then sync again. Nothing was written; your progress is safe on this device.";
-  const grantsMsg = "Your Supabase tables exist, but the table permissions (GRANTs) are missing — Supabase refused with 'permission denied' (42501), so nothing was written. Copy the short grant SQL from Connection settings at the bottom of the page, run it in the SQL Editor, then sync again. Your progress is safe on this device.";
+  const tablesMsg = "Sync isn't set up yet — nothing was written and your progress is safe on this device.";
+  const grantsMsg = "Sync was refused — nothing was written and your progress is safe on this device.";
 
   const probe = await pg("profiles?select=id&limit=1", { method: "GET" });
   if (missing(probe.body)) return { status: "tables_missing", message: tablesMsg };
   if (denied(probe.body)) return { status: "grants_missing", message: grantsMsg };
-  if (!probe.ok) return { status: "error", message: `Supabase refused the sync check: ${pgMsg(probe.body, `status ${probe.status}`)}` };
+  if (!probe.ok) return { status: "error", message: `Sync check failed: ${pgMsg(probe.body, `status ${probe.status}`)}` };
 
   const profile = data.profile;
   if (profile) {
@@ -566,7 +505,6 @@ async function sbSyncNow(base: string, key: string, session: SbSession, data: St
   let syncedIds: number[] = [];
   try { const v: unknown = JSON.parse(localStorage.getItem("pj-synced-attempt-ids") ?? "[]"); if (Array.isArray(v)) syncedIds = v.filter((x): x is number => typeof x === "number"); } catch { syncedIds = []; }
   const unsynced = sessions.filter((s) => !syncedIds.includes(s.id));
-  let syncedNow = 0;
   if (unsynced.length > 0) {
     const r = await pg("attempts", {
       method: "POST", headers: { Prefer: "return=minimal" },
@@ -578,7 +516,6 @@ async function sbSyncNow(base: string, key: string, session: SbSession, data: St
     if (missing(r.body)) return { status: "tables_missing", message: tablesMsg };
     if (denied(r.body)) return { status: "grants_missing", message: grantsMsg };
     if (!r.ok) return { status: "error", message: `Couldn't sync your attempts: ${pgMsg(r.body, `status ${r.status}`)}` };
-    syncedNow = unsynced.length;
     try { localStorage.setItem("pj-synced-attempt-ids", JSON.stringify([...syncedIds, ...unsynced.map((s) => s.id)])); } catch { /* storage unavailable */ }
   }
 
@@ -601,7 +538,7 @@ async function sbSyncNow(base: string, key: string, session: SbSession, data: St
     if (!r.ok) return { status: "error", message: `Couldn't sync your palace stops: ${pgMsg(r.body, `status ${r.status}`)}` };
   }
 
-  return { status: "synced", message: `Synced to Supabase — profile, progress summary, ${syncedNow} new attempt${syncedNow === 1 ? "" : "s"}, ${data.cardImages.length} card image${data.cardImages.length === 1 ? "" : "s"} and ${data.loci.length} palace stop${data.loci.length === 1 ? "" : "s"} are in your project.` };
+  return { status: "synced", message: "Synced — your progress is saved to your account." };
 }
 
 function PlayingCard({ card, small, dim, wrong }: { card: string; small?: boolean; dim?: boolean; wrong?: boolean }) {
@@ -626,19 +563,16 @@ export function App() {
   const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
   const invalidate = () => qc.invalidateQueries({ queryKey: ["state"] });
   const [tab, setTab] = useState<Tab>("train");
-  const [showConnection, setShowConnection] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
   const data = state.data;
-  const [sbSession, setSbSession] = useState<SbSession | null>(() => loadSbSession());
+  const [accountSession, setAccountSession] = useState<AccountSession | null>(() => loadAccountSession());
   const [syncMsg, setSyncMsg] = useState("");
   const [syncing, setSyncing] = useState(false);
-  // A successful signed-in sync is the ground truth that the Supabase
-  // tables AND their grants are in place — the anonymous server probe
-  // cannot see authenticated-role grants (anon is never granted access),
-  // so it may keep reporting grants_missing after the fix is run.
+  // A successful signed-in sync is the ground truth that sync works.
   const [syncOk, setSyncOk] = useState(false);
   const syncSigRef = useRef("");
 
-  const applySession = (s: SbSession | null) => { storeSbSession(s); setSbSession(s); if (!s) setSyncOk(false); };
+  const applySession = (s: AccountSession | null) => { storeAccountSession(s); setAccountSession(s); if (!s) setSyncOk(false); };
   const [authNotice, setAuthNotice] = useState("");
   const [recovery, setRecovery] = useState(false);
   const authReturnRef = useRef(false);
@@ -651,17 +585,17 @@ export function App() {
     void (async () => {
       const ret = parseAuthReturn();
       if (ret.error) { setAuthNotice(ret.error); return; }
-      let sess = ret.session ?? sbSession;
+      let sess = ret.session ?? accountSession;
       if (!sess || data.profile) {
         if (ret.session) applySession(ret.session);
         if (ret.type === "recovery" && ret.session) setRecovery(true);
         return;
       }
-      const base = data.supabase.url; const key = data.supabase.anonKey;
-      if (base && key) sess = await sbFetchUser(base, key, sess);
+      const base = data.account.url; const key = data.account.key;
+      if (base && key) sess = await fetchAccountUser(base, key, sess);
       applySession(sess);
       if (ret.type === "recovery") { setRecovery(true); return; }
-      const remote = base && key ? await sbFetchRemoteProfile(base, key, sess) : null;
+      const remote = base && key ? await fetchRemoteProfile(base, key, sess) : null;
       const pending = loadPendingProfile();
       const email = sess.email || pending?.email || "";
       await api.saveProfile({
@@ -674,18 +608,18 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
-  const doSync = async (sess: SbSession): Promise<string> => {
+  const doSync = async (sess: AccountSession): Promise<string> => {
     if (!data) return "";
     setSyncing(true);
     try {
       let s = sess;
-      let r = await sbSyncNow(data.supabase.url, data.supabase.anonKey, s, data);
+      let r = await syncNow(data.account.url, data.account.key, s, data);
       if (r.status === "unauthorized" && s.refreshToken) {
-        const refreshed = await sbRefreshSession(data.supabase.url, data.supabase.anonKey, s.refreshToken);
+        const refreshed = await refreshAccountSession(data.account.url, data.account.key, s.refreshToken);
         if (refreshed) {
           s = { ...refreshed, userId: refreshed.userId || s.userId, email: refreshed.email || s.email };
           applySession(s);
-          r = await sbSyncNow(data.supabase.url, data.supabase.anonKey, s, data);
+          r = await syncNow(data.account.url, data.account.key, s, data);
         }
       }
       setSyncMsg(r.message);
@@ -700,17 +634,17 @@ export function App() {
 
   const dataSig = data ? `${data.sessions.length}|${data.cardImages.length}|${data.loci.length}|${data.profile?.email ?? ""}` : "";
   useEffect(() => {
-    if (!sbSession || !data || !dataSig) return;
+    if (!accountSession || !data || !dataSig) return;
     if (syncSigRef.current === dataSig) return;
     syncSigRef.current = dataSig;
-    void doSync(sbSession);
+    void doSync(accountSession);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sbSession, dataSig]);
+  }, [accountSession, dataSig]);
 
   if (state.isPending) return <div className="min-h-screen bg-[var(--bg)] grain flex items-center justify-center"><p className="font-display text-2xl text-[var(--text)] italic">Shuffling the deck…</p></div>;
   if (state.error || !data) return <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center p-6"><p className="text-[var(--text)]">The deck couldn't be dealt. <button type="button" className="underline" onClick={() => state.refetch()}>Try again</button></p></div>;
-  if (recovery && sbSession) return <ResetPassword session={sbSession} sbUrl={data.supabase.url} sbKey={data.supabase.anonKey} onDone={() => { setRecovery(false); if (!data.profile) invalidate(); }} />;
-  if (!data.profile) return <Login onDone={invalidate} onSbSession={applySession} sbUrl={data.supabase.url} sbKey={data.supabase.anonKey} initialNotice={authNotice} />;
+  if (recovery && accountSession) return <ResetPassword session={accountSession} accountUrl={data.account.url} accountKey={data.account.key} onDone={() => { setRecovery(false); if (!data.profile) invalidate(); }} />;
+  if (!data.profile) return <Login onDone={invalidate} onAccountSession={applySession} accountUrl={data.account.url} accountKey={data.account.key} initialNotice={authNotice} />;
 
   const best = (lvl: number) => Math.max(0, ...data.sessions.filter((s) => s.level === lvl).map((s) => s.accuracy));
   const unlocked = (lvl: number) => lvl === 1 || best(lvl - 1) >= 80;
@@ -740,7 +674,7 @@ export function App() {
             <span className="font-extrabold text-sm">{gameCtx.streak}</span>
           </div>
         </div>
-        {sbSession && syncMsg && !syncOk && <p role="status" className="text-xs text-[var(--dim)] mt-2">Sync didn't complete — progress is safe on this device. <button type="button" aria-label="Open connection settings" onClick={() => setShowConnection(true)} className="underline font-bold text-[var(--gold)]">Check connection</button></p>}
+        {accountSession && syncMsg && !syncOk && <p role="status" className="text-xs text-[var(--dim)] mt-2">Sync didn't complete — progress is safe on this device. <button type="button" aria-label="Retry sync" disabled={syncing} onClick={() => { syncSigRef.current = ""; void doSync(accountSession); }} className="underline font-bold text-[var(--gold)] disabled:opacity-50">{syncing ? "Syncing…" : "Retry"}</button></p>}
       </header>
 
       <nav aria-label="Sections" className="px-4 sm:px-8 max-w-6xl mx-auto flex gap-2 overflow-x-auto pb-2">
@@ -759,22 +693,29 @@ export function App() {
 
       <footer className="px-4 sm:px-8 pb-10 max-w-6xl mx-auto">
         <div className="border-t border-[var(--border)] pt-4">
-          <button type="button" aria-label="Toggle connection settings" aria-expanded={showConnection} onClick={() => setShowConnection((v) => !v)} className="text-xs font-bold text-[var(--dim)] underline underline-offset-4">
-            {showConnection ? "Hide connection & sync settings" : "Connection & sync settings"}
-          </button>
-          <span className="text-xs text-[var(--dim)] ml-3">{sbSession ? `Signed in as ${sbSession.email}${syncOk ? " · Synced" : ""}` : "Not signed in to sync"}</span>
-          {sbSession && <button type="button" aria-label="Sign out" onClick={() => { applySession(null); setSyncMsg(""); setSyncOk(false); syncSigRef.current = ""; }} className="text-xs font-bold text-[var(--gold)] underline ml-3">Sign out</button>}
-          {showConnection && <SupabaseTab data={data} onSaved={invalidate} sbSession={sbSession} onSbSession={applySession} syncMsg={syncMsg} syncing={syncing} syncOk={syncOk} onSyncNow={() => { if (sbSession) { syncSigRef.current = dataSig; void doSync(sbSession); } }} />}
+          {accountSession ? (
+            <p className="text-xs text-[var(--dim)]">
+              Signed in{accountSession.email ? ` as ${accountSession.email}` : ""}{syncOk ? " · Synced" : ""}
+              <button type="button" aria-label="Sync now" disabled={syncing} onClick={() => { syncSigRef.current = dataSig; void doSync(accountSession); }} className="font-bold text-[var(--gold)] underline ml-3 disabled:opacity-50">{syncing ? "Syncing…" : "Sync now"}</button>
+              <button type="button" aria-label="Sign out" onClick={() => { applySession(null); setSyncMsg(""); setSyncOk(false); syncSigRef.current = ""; }} className="font-bold text-[var(--gold)] underline ml-3">Sign out</button>
+            </p>
+          ) : (
+            <p className="text-xs text-[var(--dim)]">
+              Progress saved on this device.
+              <button type="button" aria-label="Sign in to sync" aria-expanded={showAccount} onClick={() => setShowAccount((v) => !v)} className="font-bold text-[var(--gold)] underline ml-2">{showAccount ? "Hide sign-in" : "Sign in to sync"}</button>
+            </p>
+          )}
+          {!accountSession && showAccount && <AccountSignIn accountUrl={data.account.url} accountKey={data.account.key} initialEmail={data.profile.email} onAccountSession={applySession} />}
         </div>
       </footer>
     </div>
   );
 }
 
-function ResetPassword({ session, sbUrl, sbKey, onDone }: { session: SbSession; sbUrl: string; sbKey: string; onDone: () => void }) {
+function ResetPassword({ session, accountUrl, accountKey, onDone }: { session: AccountSession; accountUrl: string; accountKey: string; onDone: () => void }) {
   const [password, setPassword] = useState(""); const [err, setErr] = useState("");
   const mut = useMutation({
-    mutationFn: () => sbUpdatePassword(sbUrl, sbKey, session, password),
+    mutationFn: () => accountUpdatePassword(accountUrl, accountKey, session, password),
     onSuccess: (r) => { if (r.ok) onDone(); else setErr(r.message); },
     onError: () => setErr("Couldn't update the password. Try again."),
   });
@@ -794,16 +735,88 @@ function ResetPassword({ session, sbUrl, sbKey, onDone }: { session: SbSession; 
   );
 }
 
-function Login({ onDone, onSbSession, sbUrl, sbKey, initialNotice }: { onDone: () => void; onSbSession: (s: SbSession | null) => void; sbUrl: string; sbKey: string; initialNotice?: string }) {
+
+// Sign-in for players already playing on this device. Account settings
+// themselves are never shown: configuration comes from the site owner.
+function AccountSignIn({ accountUrl, accountKey, initialEmail, onAccountSession }: {
+  accountUrl: string; accountKey: string; initialEmail: string;
+  onAccountSession: (s: AccountSession | null) => void;
+}) {
+  const [mode, setMode] = useState<"in" | "up">("in");
+  const [email, setEmail] = useState(initialEmail ?? "");
+  const [password, setPassword] = useState("");
+  const [err, setErr] = useState(""); const [notice, setNotice] = useState("");
+  const googleEnabled = useGoogleEnabled(accountUrl, accountKey);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const authMut = useMutation({
+    mutationFn: async (m: "in" | "up") => accountAuth(m, accountUrl, accountKey, email, password, {}),
+    onSuccess: async (r) => {
+      if (r.status === "error") { setErr(r.message); setNotice(""); if (r.code === "user_already_exists") setMode("in"); return; }
+      if (r.status === "confirm_email") { setNotice(r.message); setErr(""); return; }
+      if (r.session) { onAccountSession(await fetchAccountUser(accountUrl, accountKey, r.session)); setErr(""); setNotice("Signed in — syncing your progress."); }
+    },
+    onError: () => setErr("Sign-in didn't work. Try again."),
+  });
+  const emailMut = useMutation({
+    mutationFn: async (kind: "resend" | "recover") => accountEmailAction(kind, accountUrl, accountKey, email),
+    onSuccess: (r) => { if (r.ok) { setNotice(r.message); setErr(""); } else { setErr(r.message); setNotice(""); } },
+    onError: () => setErr("That email couldn't be sent. Try again."),
+  });
+  const validEmail = () => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const submit = () => {
+    if (!validEmail()) { setErr("That email doesn't look right."); return; }
+    if (password.length < 6) { setErr("Passwords need at least 6 characters."); return; }
+    setErr(""); setNotice(""); authMut.mutate(mode);
+  };
+  const emailAction = (kind: "resend" | "recover") => {
+    if (!validEmail()) { setErr("That email doesn't look right."); return; }
+    setErr(""); setNotice(""); emailMut.mutate(kind);
+  };
+  const google = async () => {
+    setErr(""); setNotice(""); setGoogleBusy(true);
+    const problem = await startGoogleSignIn(accountUrl, accountKey);
+    if (problem) { setErr(problem); setGoogleBusy(false); }
+  };
+  const busy = authMut.isPending || emailMut.isPending || googleBusy;
+  return (
+    <div className="mt-4 max-w-md space-y-3">
+      <button type="button" disabled={busy} onClick={() => void google()} className="w-full rounded-xl bg-[var(--surface)] border border-[var(--border)] font-extrabold py-3 disabled:opacity-50">Continue with Google</button>
+      {googleEnabled === false && <p role="status" className="text-xs text-[var(--dim)]">Google isn’t switched on yet — email below works.</p>}
+      <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1" role="tablist" aria-label="Sign in or create account">
+        {([["in", "Sign in"], ["up", "Create account"]] as const).map(([m, label]) => (
+          <button key={m} type="button" role="tab" aria-selected={mode === m} onClick={() => { setMode(m); setErr(""); setNotice(""); }} className={`rounded-lg py-2 font-extrabold text-sm ${mode === m ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>{label}</button>
+        ))}
+      </div>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <div><label htmlFor="account-email" className="text-sm font-bold">Email</label>
+          <input id="account-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" /></div>
+        <div><label htmlFor="account-password" className="text-sm font-bold">Password</label>
+          <input id="account-password" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} maxLength={72} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === "up" ? "At least 6 characters" : "Your password"} className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" /></div>
+        {err && <p role="alert" className="text-sm text-[var(--red)]">{err}</p>}
+        {notice && <p role="status" className="text-sm rounded-xl border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 font-semibold">📧 {notice}</p>}
+        <button type="submit" disabled={busy} className="w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3 disabled:opacity-50">{authMut.isPending ? "One moment…" : mode === "up" ? "Create account" : "Sign in"}</button>
+        <p className="text-sm text-[var(--dim)]">
+          <button type="button" disabled={busy} onClick={() => emailAction("recover")} className="underline font-bold text-[var(--gold)]">Forgot password?</button>
+          <span aria-hidden> · </span>
+          <button type="button" disabled={busy} onClick={() => emailAction("resend")} className="underline font-bold text-[var(--gold)]">Resend confirmation email</button>
+        </p>
+      </form>
+    </div>
+  );
+}
+
+function Login({ onDone, onAccountSession, accountUrl, accountKey, initialNotice }: { onDone: () => void; onAccountSession: (s: AccountSession | null) => void; accountUrl: string; accountKey: string; initialNotice?: string }) {
   const [mode, setMode] = useState<"in" | "up">("in");
   const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [palace, setPalace] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState(""); const [notice, setNotice] = useState(initialNotice ?? "");
   const [showHelp, setShowHelp] = useState(false);
-  const finishSignedIn = async (sess: SbSession) => {
-    const full = sbUrl && sbKey ? await sbFetchUser(sbUrl, sbKey, sess) : sess;
-    onSbSession(full);
-    const remote = sbUrl && sbKey ? await sbFetchRemoteProfile(sbUrl, sbKey, full) : null;
+  const googleEnabled = useGoogleEnabled(accountUrl, accountKey);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const finishSignedIn = async (sess: AccountSession) => {
+    const full = accountUrl && accountKey ? await fetchAccountUser(accountUrl, accountKey, sess) : sess;
+    onAccountSession(full);
+    const remote = accountUrl && accountKey ? await fetchRemoteProfile(accountUrl, accountKey, full) : null;
     await api.saveProfile({
       name: remote?.name || name.trim() || full.name || full.email.split("@")[0] || "Trainee",
       email: full.email,
@@ -816,8 +829,8 @@ function Login({ onDone, onSbSession, sbUrl, sbKey, initialNotice }: { onDone: (
     onSuccess: onDone,
     onError: (e) => setErr(e instanceof Error ? e.message : "Couldn't start. Try again."),
   });
-  const sbAuthMut = useMutation({
-    mutationFn: async (m: "in" | "up") => sbAuth(m, sbUrl, sbKey, email, password, { name: name.trim(), palaceName: palace.trim() }),
+  const accountAuthMut = useMutation({
+    mutationFn: async (m: "in" | "up") => accountAuth(m, accountUrl, accountKey, email, password, { name: name.trim(), palaceName: palace.trim() }),
     onSuccess: async (r) => {
       if (r.status === "error") {
         setErr(r.message); setNotice("");
@@ -833,7 +846,7 @@ function Login({ onDone, onSbSession, sbUrl, sbKey, initialNotice }: { onDone: (
     onError: (e) => setErr(e instanceof Error ? e.message : "Sign-in didn't work. Try again."),
   });
   const emailActionMut = useMutation({
-    mutationFn: async (kind: "resend" | "recover") => sbEmailAction(kind, sbUrl, sbKey, email),
+    mutationFn: async (kind: "resend" | "recover") => accountEmailAction(kind, accountUrl, accountKey, email),
     onSuccess: (r) => { if (r.ok) { setNotice(r.message); setErr(""); } else { setErr(r.message); setNotice(""); } },
     onError: () => setErr("That email couldn't be sent. Try again."),
   });
@@ -846,19 +859,20 @@ function Login({ onDone, onSbSession, sbUrl, sbKey, initialNotice }: { onDone: (
     if (password.length < 6) { setErr("Passwords need at least 6 characters."); return; }
     setErr(""); setNotice("");
     stashPendingProfile({ name: name.trim(), palaceName: palace.trim(), email: email.trim().toLowerCase() });
-    sbAuthMut.mutate(mode);
+    accountAuthMut.mutate(mode);
   };
   const emailAction = (kind: "resend" | "recover") => {
     if (!validEmail()) return;
     setErr(""); setNotice("");
     emailActionMut.mutate(kind);
   };
-  const google = () => {
-    if (!sbUrl || !sbKey) { setErr("Accounts aren't connected yet — play on this device for now."); return; }
+  const google = async () => {
+    setErr(""); setNotice(""); setGoogleBusy(true);
     stashPendingProfile({ name: name.trim(), palaceName: palace.trim(), email: email.trim().toLowerCase() });
-    window.location.assign(sbGoogleUrl(sbUrl));
+    const problem = await startGoogleSignIn(accountUrl, accountKey);
+    if (problem) { setErr(problem); setGoogleBusy(false); }
   };
-  const busy = sbAuthMut.isPending || emailActionMut.isPending;
+  const busy = accountAuthMut.isPending || emailActionMut.isPending;
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] grain flex flex-col">
       <div aria-hidden className="pt-safe" />
@@ -870,9 +884,10 @@ function Login({ onDone, onSbSession, sbUrl, sbKey, initialNotice }: { onDone: (
         <h1 className="font-display text-5xl sm:text-6xl font-black text-center leading-[1.02] mt-3">Memorise a deck.<br /><em className="font-medium">Card by card.</em></h1>
         <p className="text-center text-[var(--dim)] mt-4 max-w-md mx-auto">Train like Patrick Jane. 5 cards today — 52 when you've earned them.</p>
         <div className="mt-8 space-y-3">
-          <button type="button" onClick={google} className="w-full rounded-xl bg-[var(--surface)] border border-[var(--border)] font-extrabold py-3.5 inline-flex items-center justify-center gap-2.5">
+          <button type="button" disabled={googleBusy} onClick={() => void google()} className="w-full rounded-xl bg-[var(--surface)] border border-[var(--border)] font-extrabold py-3.5 inline-flex items-center justify-center gap-2.5 disabled:opacity-50">
             <span aria-hidden className="font-black text-lg leading-none"><span className="text-[#4285f4]">G</span></span> Continue with Google
           </button>
+          {googleEnabled === false && <p role="status" className="text-xs text-center text-[var(--dim)]">Google isn’t switched on yet — email below works.</p>}
           <div className="flex items-center gap-3 text-[var(--dim)]"><span className="h-px flex-1 bg-[var(--border)]" /><span className="text-xs font-bold uppercase tracking-widest">or with email</span><span className="h-px flex-1 bg-[var(--border)]" /></div>
           <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1" role="tablist" aria-label="Sign in or create account">
             {([["in", "Sign in"], ["up", "Create account"]] as const).map(([m, label]) => (
@@ -902,7 +917,7 @@ function Login({ onDone, onSbSession, sbUrl, sbKey, initialNotice }: { onDone: (
             </div>
             {err && <p role="alert" className="text-sm text-[var(--red)]">{err}</p>}
             {notice && <p role="status" className="text-sm rounded-xl border border-[var(--gold)] bg-[var(--surface)] px-4 py-3 font-semibold">📧 {notice}</p>}
-            <button type="submit" disabled={busy} className="w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3.5 glow disabled:opacity-50">{sbAuthMut.isPending ? "One moment…" : mode === "up" ? "Create account" : "Sign in"}</button>
+            <button type="submit" disabled={busy} className="w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3.5 glow disabled:opacity-50">{accountAuthMut.isPending ? "One moment…" : mode === "up" ? "Create account" : "Sign in"}</button>
             {mode === "up" && <p className="text-xs text-center text-[var(--dim)]">We'll email you a confirmation link — tap it and you land back here, signed in.</p>}
             {(mode === "in" || showHelp) && (
               <p className="text-sm text-center text-[var(--dim)]">
@@ -1414,141 +1429,3 @@ function ProgressTab({ data, gameCtx, totalXp }: { data: State; gameCtx: GameCtx
   );
 }
 
-function SupabaseTab({ data, onSaved, sbSession, onSbSession, syncMsg, syncing, syncOk, onSyncNow }: {
-  data: State; onSaved: () => void;
-  sbSession: SbSession | null; onSbSession: (s: SbSession | null) => void;
-  syncMsg: string; syncing: boolean; syncOk: boolean; onSyncNow: () => void;
-}) {
-  const [url, setUrl] = useState(data.supabase.url); const [key, setKey] = useState(""); const [msg, setMsg] = useState(""); const [copied, setCopied] = useState(false); const [copiedGrants, setCopiedGrants] = useState(false);
-  const [authEmail, setAuthEmail] = useState(data.profile?.email ?? ""); const [authPw, setAuthPw] = useState("");
-  const [authMsg, setAuthMsg] = useState(""); const [authErr, setAuthErr] = useState("");
-  const status = data.supabase.status;
-  const tablesMissing = status === "tables_missing" || data.supabase.tablesExist === false;
-  // Once a signed-in sync has succeeded, the grants are proven in place —
-  // the anonymous probe can't see authenticated-role grants, so syncOk
-  // wins over the probe's grants_missing report.
-  const grantsMissing = !syncOk && (status === "grants_missing" || data.supabase.grantsMissing === true);
-  const connected = status === "connected" || syncOk;
-  const save = useMutation({
-    mutationFn: () => api.saveSupabaseConfig({ url: url.trim(), anonKey: key.trim() }),
-    onSuccess: (r) => { setMsg(r.message); onSaved(); },
-    onError: (e) => setMsg(e instanceof Error ? e.message : "Couldn't save the settings."),
-  });
-  const sbAuthMut = useMutation({
-    mutationFn: async (mode: "in" | "up") => sbAuth(mode, data.supabase.url, data.supabase.anonKey, authEmail.trim(), authPw),
-    onSuccess: (r) => {
-      if (r.status === "error") { setAuthErr(r.message); setAuthMsg(""); return; }
-      if (r.status === "confirm_email") { setAuthMsg(r.message); setAuthErr(""); return; }
-      if (!r.session) return;
-      onSbSession(r.session);
-      setAuthMsg(r.message); setAuthErr(""); setAuthPw("");
-    },
-    onError: (e) => setAuthErr(e instanceof Error ? e.message : "Supabase sign-in didn't work. Try again."),
-  });
-  const sbGo = (mode: "in" | "up") => {
-    if (!authEmail.includes("@")) { setAuthErr("That email doesn't look right."); return; }
-    if (authPw.length < 6) { setAuthErr("Supabase passwords need at least 6 characters."); return; }
-    setAuthErr(""); setAuthMsg("");
-    sbAuthMut.mutate(mode);
-  };
-  const copySql = async () => { try { await navigator.clipboard.writeText(SUPABASE_SQL); setCopied(true); } catch { setCopied(false); } };
-  const copyGrants = async () => { try { await navigator.clipboard.writeText(SUPABASE_GRANTS_SQL); setCopiedGrants(true); } catch { setCopiedGrants(false); } };
-  return (
-    <section aria-label="Connection settings" className="py-4 max-w-3xl">
-      <h2 className="font-display text-xl font-bold">Connection & sync</h2>
-      <p className="text-sm text-[var(--dim)] mt-1">For troubleshooting only — your training works without opening this. Progress syncs in the background when you're signed in.</p>
-      <div className={`mt-4 rounded-2xl border p-4 ${connected ? "border-[var(--green)]" : "border-[var(--gold)]"}`} role="status">
-        <p className="font-bold">{connected ? "✓ Connected to Supabase — tables found, sync is live" : grantsMissing ? "● Tables found — table permissions (grants) missing" : tablesMissing ? "● Connected to Supabase — tables not created yet" : status === "not_connected" ? "● Supabase not connected — progress saves on this device" : "● Checking your Supabase project…"}</p>
-        <p className="text-sm text-[var(--dim)] mt-1">{connected
-          ? (sbSession ? `Signed in as ${sbSession.email}. Your profile, attempts, PAO images and palace stops sync to your own Supabase project automatically.` : "Your project and its tables are ready. Sign in below and your progress will sync to your project.")
-          : grantsMissing
-            ? "Your project, its five tables and the row-level security policies are all in place — but Postgres hasn't been told that signed-in users may read and write those tables, so sync is refused with 'permission denied' (42501). The tiny grant SQL below fixes it in one paste. Already run it? Sign in below — the first successful sync confirms it. Until then, progress keeps saving on this device."
-            : tablesMissing
-              ? "Your project is reachable and your publishable key works — but the profiles, progress, attempts, card_images and palace_loci tables don't exist yet, so nothing can sync. One step below fixes it. Until then, progress keeps saving on this device."
-              : status === "not_connected" ? "Add your Supabase project URL and publishable key below (or set VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY in Vercel) to switch on accounts and sync. Until then, training continues locally." : "Progress is saved on this device. If your project can't be reached, training continues locally."}</p>
-      </div>
-
-      {tablesMissing && (
-        <div className="mt-4 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] p-5" role="alert">
-          <p className="font-display text-2xl font-black">⚠ One step left — run the SQL</p>
-          <ol className="mt-3 space-y-2 text-base leading-relaxed list-decimal list-inside">
-            <li><strong>Copy the SQL</strong> — use the big button below (or the Copy SQL button on the schema panel).</li>
-            <li><strong>Open your project</strong> at <a href="https://supabase.com" target="_blank" rel="noreferrer" className="underline text-[var(--gold)] font-bold">supabase.com</a> → your project → <em>SQL Editor → New query</em>.</li>
-            <li><strong>Paste → Run.</strong> Then come back here — this banner disappears and sync switches on.</li>
-          </ol>
-          <button type="button" aria-label="Copy the Supabase SQL schema now" onClick={copySql} className="mt-4 w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3.5 text-base glow">{copied ? "Copied ✓ — now paste it in the SQL Editor and Run" : "Copy SQL — step 1 of 3"}</button>
-        </div>
-      )}
-
-      {grantsMissing && (
-        <div className="mt-4 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] p-5" role="alert">
-          <p className="font-display text-2xl font-black">⚠ Tables exist — one tiny permissions step left</p>
-          <p className="text-sm text-[var(--dim)] mt-2">The first SQL created the tables and their security policies, but not the table permissions (GRANTs) — so Supabase refuses signed-in sync with <em>42501 permission denied</em>. This short SQL is all that's missing; it grants read/write to signed-in users only, and row-level security still keeps every user to their own rows.</p>
-          <ol className="mt-3 space-y-2 text-base leading-relaxed list-decimal list-inside">
-            <li><strong>Copy the grant SQL</strong> — the button below (just 5 short lines).</li>
-            <li><strong>Open your project</strong> at <a href="https://supabase.com" target="_blank" rel="noreferrer" className="underline text-[var(--gold)] font-bold">supabase.com</a> → your project → <em>SQL Editor → New query</em>.</li>
-            <li><strong>Paste → Run.</strong> Then sign in below and hit Sync now — this banner clears once a sync succeeds.</li>
-          </ol>
-          <button type="button" aria-label="Copy the Supabase grant SQL now" onClick={copyGrants} className="mt-4 w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-3.5 text-base glow">{copiedGrants ? "Copied ✓ — now paste it in the SQL Editor and Run" : "Copy grant SQL — step 1 of 3"}</button>
-        </div>
-      )}
-
-      <div className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-        <p className="font-display text-xl font-bold">Your Supabase account</p>
-        {sbSession ? (
-          <div className="mt-2 space-y-3">
-            <p className="text-sm">Signed in as <strong>{sbSession.email}</strong>. Sync runs automatically after every test, card image and palace stop you save.</p>
-            {syncMsg && <p role="status" className="text-sm text-[var(--dim)]">{syncMsg}</p>}
-            <div className="flex gap-2 flex-wrap">
-              <button type="button" aria-label="Sync progress to Supabase now" disabled={syncing} onClick={onSyncNow} className="rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold px-5 py-2.5 disabled:opacity-50">{syncing ? "Syncing…" : "Sync now"}</button>
-              <button type="button" aria-label="Sign out of Supabase" onClick={() => onSbSession(null)} className="rounded-xl border border-[var(--border)] font-bold px-5 py-2.5">Sign out</button>
-            </div>
-          </div>
-        ) : (
-          <div className="mt-2 space-y-3">
-            <p className="text-sm text-[var(--dim)]">Sign in to sync your progress to your project. New here? Create the account — Supabase will email you a confirmation link first (confirmation is on for this project), then sign in.</p>
-            <div><label htmlFor="sb-auth-email" className="text-sm font-bold">Email</label><input id="sb-auth-email" type="email" autoComplete="email" maxLength={120} value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-            <div><label htmlFor="sb-auth-pw" className="text-sm font-bold">Password</label><input id="sb-auth-pw" type="password" autoComplete="current-password" maxLength={72} value={authPw} onChange={(e) => setAuthPw(e.target.value)} placeholder="At least 6 characters" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-            {authErr && <p role="alert" className="text-sm text-[var(--red)]">{authErr}</p>}
-            {authMsg && <p role="status" className="text-sm rounded-xl border border-[var(--gold)] px-4 py-3 font-semibold">📧 {authMsg}</p>}
-            <div className="flex gap-2 flex-wrap">
-              <button type="button" aria-label="Sign in to Supabase" disabled={sbAuthMut.isPending} onClick={() => sbGo("in")} className="rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold px-5 py-2.5">Sign in</button>
-              <button type="button" aria-label="Create a Supabase account" disabled={sbAuthMut.isPending} onClick={() => sbGo("up")} className="rounded-xl border border-[var(--gold)] text-[var(--gold)] font-extrabold px-5 py-2.5">Create account</button>
-              <button type="button" aria-label="Continue with Google" onClick={() => window.location.assign(sbGoogleUrl(data.supabase.url))} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] font-extrabold px-5 py-2.5">Continue with Google</button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <ol className="mt-5 space-y-3 text-sm leading-relaxed list-decimal list-inside">
-        <li><strong>Create a project</strong> at supabase.com, then add its Project URL + publishable key below (or set them as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY env vars in Vercel). The publishable key is safe to use in the app; never share the service-role / secret key anywhere.</li>
-        <li><strong>Run the schema{tablesMissing ? " — still to do:" : " ✓"}</strong> in your project, open <em>SQL Editor → New query</em>, paste the SQL below, and click Run. It creates profiles, progress, attempts, card_images and palace_loci tables — all keyed to <code>auth.users</code> — with Row Level Security so each user only ever sees their own rows, plus the GRANTs that let signed-in users read and write them. <strong>Tables already created from an earlier version of the SQL?</strong> Skip the full schema and run only the short grant SQL in the panel after it.</li>
-        <li><strong>Sign in</strong> with the account panel above (confirm your email first if it's a new account).</li>
-        <li><strong>Sync is automatic</strong> after that — every test, card image and palace stop is written to your Supabase tables, with this device as the local fallback.</li>
-      </ol>
-      <div className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div className="flex items-center justify-between gap-2">
-          <p className="font-bold">SQL schema + RLS policies</p>
-          <button type="button" aria-label="Copy Supabase SQL schema" onClick={async () => { try { await navigator.clipboard.writeText(SUPABASE_SQL); setCopied(true); } catch { setCopied(false); } }} className="rounded-lg bg-[var(--accent)] text-[var(--on-accent)] px-3 py-1.5 text-sm font-bold">{copied ? "Copied ✓" : "Copy SQL"}</button>
-        </div>
-        <pre className="mt-3 text-[11px] leading-relaxed overflow-x-auto max-h-72 overflow-y-auto whitespace-pre-wrap break-words text-[var(--dim)]">{SUPABASE_SQL}</pre>
-      </div>
-      <div className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div className="flex items-center justify-between gap-2">
-          <p className="font-bold">Grant fix SQL <span className="text-sm font-normal text-[var(--dim)]">— tables already created? Run just this</span></p>
-          <button type="button" aria-label="Copy Supabase grant SQL" onClick={copyGrants} className="rounded-lg bg-[var(--accent)] text-[var(--on-accent)] px-3 py-1.5 text-sm font-bold">{copiedGrants ? "Copied ✓" : "Copy grant SQL"}</button>
-        </div>
-        <p className="text-sm text-[var(--dim)] mt-2">Fixes <em>42501 permission denied</em> when the tables and policies exist but sync still can't write. Grants read/write to signed-in (authenticated) users only — row-level security still restricts each user to their own rows, and nothing is granted to anonymous visitors.</p>
-        <pre className="mt-3 text-[11px] leading-relaxed overflow-x-auto max-h-72 overflow-y-auto whitespace-pre-wrap break-words text-[var(--dim)]">{SUPABASE_GRANTS_SQL}</pre>
-      </div>
-      <form className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-        <p className="font-display text-xl font-bold">Connection settings</p>
-        <p className="text-sm text-[var(--dim)]">Pre-filled from your Vercel env vars when set — use this form to connect or switch projects on this device. Saving re-tests the connection and checks whether the tables exist.</p>
-        <div><label htmlFor="sb-url" className="text-sm font-bold">Project URL</label><input id="sb-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your-project.supabase.co" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-        <div><label htmlFor="sb-key" className="text-sm font-bold">Anon / publishable key {data.supabase.anonKeySet && <span className="text-[var(--green)]">(yours is already saved — leave blank to keep it)</span>}</label><input id="sb-key" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sb_publishable_… (publishable key only — never the service-role / secret key)" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-        {msg && <p role="status" className="text-sm text-[var(--dim)]">{msg}</p>}
-        <button type="submit" disabled={save.isPending} className="rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold px-5 py-2.5">Save & test connection</button>
-      </form>
-    </section>
-  );
-}
