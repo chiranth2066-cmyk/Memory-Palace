@@ -10,21 +10,62 @@ Train like Patrick Jane. A gamified memory-training game that teaches you to mem
 - **PAO builder:** create a Person–Action–Object image for every card
 - **Progress:** accuracy, memorise time, most-missed cards, badges and streak on your player profile
 
+## Deploy on Vercel
+
+This is a Vite + React + TypeScript app. Vercel auto-detects it
+(`vercel.json` pins the framework, build command and `dist` output).
+
+1. Import this repo in [Vercel](https://vercel.com/new) — no build
+   settings to change.
+2. Add the two environment variables below (Project → Settings →
+   Environment Variables), then deploy. Without them the game still
+   works, saving progress on-device only.
+3. In Supabase, add your Vercel domain under Authentication → URL
+   Configuration (Site URL + redirect URLs) so email confirmation
+   links return to the deployed app.
+
+| Env var | Value |
+| --- | --- |
+| `VITE_SUPABASE_URL` | `https://your-project.supabase.co` |
+| `VITE_SUPABASE_ANON_KEY` | Your project's anon / publishable key (`sb_publishable_…`) |
+
+Never use the Supabase `service_role` / secret key in these variables —
+they are embedded in the client bundle. The publishable key is safe
+for client use with Row Level Security enabled.
+
+Local development:
+
+```bash
+npm install
+cp .env.example .env   # fill in your Supabase values
+npm run dev
+npm run build          # production build into dist/
+```
+
 ## Accounts & progress storage
 
-Login and progress sync use [Supabase](https://supabase.com) (email auth + Postgres with Row Level Security, so each player only sees their own rows). Progress is also kept locally as a fallback.
+Login and progress sync use [Supabase](https://supabase.com) (email
+auth + Postgres with Row Level Security, so each player only sees
+their own rows). Progress is also kept in `localStorage` on the device
+as a fallback, so the game is fully playable signed-out.
 
 To use your own Supabase project:
 
 1. Create a project at supabase.com
-2. In the app, open **Connection & sync settings** (footer), copy the setup SQL, and run it in the Supabase SQL Editor
-3. Paste your project URL and anon/publishable key in the same settings panel
-
-Never commit a Supabase `service_role` / secret key. The publishable key is safe for client use with RLS enabled.
+2. Run [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL
+   Editor (creates `profiles`, `progress`, `attempts`, `card_images`
+   and `palace_loci` with RLS policies and grants). Tables already
+   created by an older version? Run just
+   [`supabase/grants.sql`](supabase/grants.sql).
+3. Set `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` in Vercel (see
+   above), or paste the project URL and publishable key into the
+   app's **Connection & sync settings** (footer) on a device.
 
 ## Stack
 
-React + TypeScript client, TypeScript server actions, Drizzle/SQLite for local app data, Supabase for auth and synced progress.
+Vite + React + TypeScript + Tailwind CSS 4, TanStack Query,
+localStorage for on-device progress, Supabase for auth and synced
+progress. No server required — it deploys as a static site.
 
 ## License
 

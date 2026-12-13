@@ -1,14 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Award, Brain, Check, ChevronDown, Clock, Eye, Flame, Gamepad2, Gift, Layers, Lock, MapPin, Play, Sparkles, Star, Swords, Target, TrendingUp, Trophy, Volume2, VolumeX, X, Zap } from "lucide-react";
-import type { Actions } from "../../server/src/actions";
-import { api, type ApiResponse } from "./api";
+import { api, type State } from "./api";
 
-const FIELDS = actionFields<typeof Actions>();
-type State = ApiResponse<typeof api, "getState">;
 type Session = State["sessions"][number];
 
 const SUITS = [
@@ -313,6 +308,7 @@ function storeSbSession(s: SbSession | null) {
 type SbAuthResult = { status: "signed_in" | "confirm_email" | "error"; message: string; session: SbSession | null };
 
 async function sbAuth(mode: "in" | "up", base: string, key: string, email: string, password: string): Promise<SbAuthResult> {
+  if (!base || !key) return { status: "error", message: "Supabase isn't connected yet — play on this device, or add your project in Connection & sync settings after entering.", session: null };
   const path = mode === "in" ? "/auth/v1/token?grant_type=password" : "/auth/v1/signup";
   let res: Response;
   try {
@@ -566,7 +562,7 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] grain">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <div aria-hidden className="pt-safe" />
       <header className="px-4 sm:px-8 pt-4 pb-3 max-w-6xl mx-auto">
         <div className="flex items-center gap-3">
           <div aria-hidden className="w-12 h-12 shrink-0 rounded-2xl bg-[var(--accent)] text-[var(--on-accent)] font-display font-black text-xl flex items-center justify-center shadow-lg">{(firstName[0] ?? "P").toUpperCase()}</div>
@@ -641,7 +637,7 @@ function Login({ onDone, onSbSession, sbUrl, sbKey }: { onDone: () => void; onSb
   };
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] grain flex flex-col">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <div aria-hidden className="pt-safe" />
       <div className="flex-1 flex flex-col justify-center px-6 py-10 max-w-xl mx-auto w-full">
         <div className="flex gap-2 mb-8 justify-center" aria-hidden>
           {["A♠", "K♥", "Q♦"].map((c, i) => <div key={c} className="deal-in" style={{ animationDelay: `${i * 120}ms`, transform: `rotate(${(i - 1) * 7}deg)` }}><PlayingCard card={c} /></div>)}
@@ -652,15 +648,15 @@ function Login({ onDone, onSbSession, sbUrl, sbKey }: { onDone: () => void; onSb
         <form className="mt-8 space-y-3" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Tell me your name first."); return; } if (!email.includes("@")) { setErr("That email doesn't look right."); return; } setErr(""); save.mutate(); }}>
           <div>
             <label htmlFor="login-name" className="text-sm font-bold">Your name</label>
-            <input id="login-name" {...FIELDS.saveProfile.name} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Chiranth" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+            <input id="login-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Chiranth" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
           </div>
           <div>
             <label htmlFor="login-email" className="text-sm font-bold">Email</label>
-            <input id="login-email" {...FIELDS.saveProfile.email} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+            <input id="login-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
           </div>
           <div>
             <label htmlFor="login-palace" className="text-sm font-bold">Name your memory palace <span className="text-[var(--dim)] font-normal">(a place you know perfectly)</span></label>
-            <input id="login-palace" {...FIELDS.saveProfile.palaceName} value={palace} onChange={(e) => setPalace(e.target.value)} placeholder="My childhood home" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
+            <input id="login-palace" value={palace} onChange={(e) => setPalace(e.target.value)} placeholder="My childhood home" className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3" />
           </div>
           <div>
             <label htmlFor="login-password" className="text-sm font-bold">Password <span className="text-[var(--dim)] font-normal">(only for the Supabase account — min 6 characters)</span></label>
@@ -1054,10 +1050,10 @@ function DeckTab({ data, onSaved }: { data: State; onSaved: () => void }) {
         </div>
         <form className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
           <div className="flex items-center gap-3"><PlayingCard card={sel} small /><h3 className="font-display text-xl font-bold">{sel} — its permanent image</h3></div>
-          <div><label htmlFor="pao-person" className="text-sm font-bold">Person</label><input id="pao-person" {...FIELDS.saveCardImage.person} value={person} onChange={(e) => setPerson(e.target.value)} placeholder="e.g. Sherlock Holmes" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-          <div><label htmlFor="pao-action" className="text-sm font-bold">Action</label><input id="pao-action" {...FIELDS.saveCardImage.actionText} value={act} onChange={(e) => setAct(e.target.value)} placeholder="e.g. deducing at a crime scene" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-          <div><label htmlFor="pao-object" className="text-sm font-bold">Object</label><input id="pao-object" {...FIELDS.saveCardImage.objectText} value={obj} onChange={(e) => setObj(e.target.value)} placeholder="e.g. a magnifying glass" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-          <div><label htmlFor="pao-note" className="text-sm font-bold">Vivid scene note</label><textarea id="pao-note" {...FIELDS.saveCardImage.imageNote} value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Make it move, make it absurd…" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+          <div><label htmlFor="pao-person" className="text-sm font-bold">Person</label><input id="pao-person" value={person} onChange={(e) => setPerson(e.target.value)} placeholder="e.g. Sherlock Holmes" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+          <div><label htmlFor="pao-action" className="text-sm font-bold">Action</label><input id="pao-action" value={act} onChange={(e) => setAct(e.target.value)} placeholder="e.g. deducing at a crime scene" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+          <div><label htmlFor="pao-object" className="text-sm font-bold">Object</label><input id="pao-object" value={obj} onChange={(e) => setObj(e.target.value)} placeholder="e.g. a magnifying glass" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+          <div><label htmlFor="pao-note" className="text-sm font-bold">Vivid scene note</label><textarea id="pao-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Make it move, make it absurd…" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
           {msg && <p role="status" className="text-sm text-[var(--green)]">{msg}</p>}
           <button type="submit" disabled={save.isPending} className="w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-2.5">Save this card's image</button>
         </form>
@@ -1091,9 +1087,9 @@ function PalaceTab({ data, onSaved }: { data: State; onSaved: () => void }) {
         </ol>
         <form className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setMsg("Give this stop a name."); return; } save.mutate(); }}>
           <h3 className="font-display text-xl font-bold">Stop {pos}</h3>
-          <div><label htmlFor="locus-pos" className="text-sm font-bold">Route position (1–52)</label><input id="locus-pos" {...FIELDS.saveLocus.position} value={pos} onChange={(e) => setPos(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-          <div><label htmlFor="locus-name" className="text-sm font-bold">Place</label><input id="locus-name" {...FIELDS.saveLocus.name} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Grandmother's porch swing" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-          <div><label htmlFor="locus-note" className="text-sm font-bold">Sensory detail</label><input id="locus-note" {...FIELDS.saveLocus.note} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. smells of rain and tea" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+          <div><label htmlFor="locus-pos" className="text-sm font-bold">Route position (1–52)</label><input id="locus-pos" value={pos} onChange={(e) => setPos(Number(e.target.value))} className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+          <div><label htmlFor="locus-name" className="text-sm font-bold">Place</label><input id="locus-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Grandmother's porch swing" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+          <div><label htmlFor="locus-note" className="text-sm font-bold">Sensory detail</label><input id="locus-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. smells of rain and tea" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
           {msg && <p role="status" className="text-sm text-[var(--green)]">{msg}</p>}
           <button type="submit" disabled={save.isPending} className="w-full rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold py-2.5">Save this stop</button>
         </form>
@@ -1219,14 +1215,14 @@ function SupabaseTab({ data, onSaved, sbSession, onSbSession, syncMsg, syncing, 
       <h2 className="font-display text-xl font-bold">Connection & sync</h2>
       <p className="text-sm text-[var(--dim)] mt-1">For troubleshooting only — your training works without opening this. Progress syncs in the background when you're signed in.</p>
       <div className={`mt-4 rounded-2xl border p-4 ${connected ? "border-[var(--green)]" : "border-[var(--gold)]"}`} role="status">
-        <p className="font-bold">{connected ? "✓ Connected to Supabase — tables found, sync is live" : grantsMissing ? "● Tables found — table permissions (grants) missing" : tablesMissing ? "● Connected to Supabase — tables not created yet" : "● Checking your Supabase project…"}</p>
+        <p className="font-bold">{connected ? "✓ Connected to Supabase — tables found, sync is live" : grantsMissing ? "● Tables found — table permissions (grants) missing" : tablesMissing ? "● Connected to Supabase — tables not created yet" : status === "not_connected" ? "● Supabase not connected — progress saves on this device" : "● Checking your Supabase project…"}</p>
         <p className="text-sm text-[var(--dim)] mt-1">{connected
           ? (sbSession ? `Signed in as ${sbSession.email}. Your profile, attempts, PAO images and palace stops sync to your own Supabase project automatically.` : "Your project and its tables are ready. Sign in below and your progress will sync to your project.")
           : grantsMissing
             ? "Your project, its five tables and the row-level security policies are all in place — but Postgres hasn't been told that signed-in users may read and write those tables, so sync is refused with 'permission denied' (42501). The tiny grant SQL below fixes it in one paste. Already run it? Sign in below — the first successful sync confirms it. Until then, progress keeps saving on this device."
             : tablesMissing
               ? "Your project is reachable and your publishable key works — but the profiles, progress, attempts, card_images and palace_loci tables don't exist yet, so nothing can sync. One step below fixes it. Until then, progress keeps saving on this device."
-              : "Progress is saved on this device. Your project is pre-connected below — if it can't be reached, training continues locally."}</p>
+              : status === "not_connected" ? "Add your Supabase project URL and publishable key below (or set VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY in Vercel) to switch on accounts and sync. Until then, training continues locally." : "Progress is saved on this device. If your project can't be reached, training continues locally."}</p>
       </div>
 
       {tablesMissing && (
@@ -1281,7 +1277,7 @@ function SupabaseTab({ data, onSaved, sbSession, onSbSession, syncMsg, syncing, 
       </div>
 
       <ol className="mt-5 space-y-3 text-sm leading-relaxed list-decimal list-inside">
-        <li><strong>Project created ✓</strong> — your Supabase project is already connected below (Project URL + publishable key). The publishable key is safe to use in the app; never share the service-role / secret key anywhere.</li>
+        <li><strong>Create a project</strong> at supabase.com, then add its Project URL + publishable key below (or set them as VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY env vars in Vercel). The publishable key is safe to use in the app; never share the service-role / secret key anywhere.</li>
         <li><strong>Run the schema{tablesMissing ? " — still to do:" : " ✓"}</strong> in your project, open <em>SQL Editor → New query</em>, paste the SQL below, and click Run. It creates profiles, progress, attempts, card_images and palace_loci tables — all keyed to <code>auth.users</code> — with Row Level Security so each user only ever sees their own rows, plus the GRANTs that let signed-in users read and write them. <strong>Tables already created from an earlier version of the SQL?</strong> Skip the full schema and run only the short grant SQL in the panel after it.</li>
         <li><strong>Sign in</strong> with the account panel above (confirm your email first if it's a new account).</li>
         <li><strong>Sync is automatic</strong> after that — every test, card image and palace stop is written to your Supabase tables, with this device as the local fallback.</li>
@@ -1303,9 +1299,9 @@ function SupabaseTab({ data, onSaved, sbSession, onSbSession, syncMsg, syncing, 
       </div>
       <form className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
         <p className="font-display text-xl font-bold">Connection settings</p>
-        <p className="text-sm text-[var(--dim)]">Already filled in with your project — you only need this form if you ever switch projects. Saving re-tests the connection and checks whether the tables exist.</p>
-        <div><label htmlFor="sb-url" className="text-sm font-bold">Project URL</label><input id="sb-url" {...FIELDS.saveSupabaseConfig.url} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your-project.supabase.co" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
-        <div><label htmlFor="sb-key" className="text-sm font-bold">Anon / publishable key {data.supabase.anonKeySet && <span className="text-[var(--green)]">(yours is already saved — leave blank to keep it)</span>}</label><input id="sb-key" {...FIELDS.saveSupabaseConfig.anonKey} value={key} onChange={(e) => setKey(e.target.value)} placeholder="sb_publishable_… (publishable key only — never the service-role / secret key)" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+        <p className="text-sm text-[var(--dim)]">Pre-filled from your Vercel env vars when set — use this form to connect or switch projects on this device. Saving re-tests the connection and checks whether the tables exist.</p>
+        <div><label htmlFor="sb-url" className="text-sm font-bold">Project URL</label><input id="sb-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://your-project.supabase.co" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
+        <div><label htmlFor="sb-key" className="text-sm font-bold">Anon / publishable key {data.supabase.anonKeySet && <span className="text-[var(--green)]">(yours is already saved — leave blank to keep it)</span>}</label><input id="sb-key" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sb_publishable_… (publishable key only — never the service-role / secret key)" className="mt-1 w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2" /></div>
         {msg && <p role="status" className="text-sm text-[var(--dim)]">{msg}</p>}
         <button type="submit" disabled={save.isPending} className="rounded-xl bg-[var(--accent)] text-[var(--on-accent)] font-extrabold px-5 py-2.5">Save & test connection</button>
       </form>
